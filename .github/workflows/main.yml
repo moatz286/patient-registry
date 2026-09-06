@@ -8,6 +8,7 @@ on:
       - 'prisma/**'
       - 'scripts/**'
       - 'Dockerfile'
+      - '.trivyignore'
       - 'package*.json'
       - '.github/workflows/main.yml'
   workflow_dispatch:
