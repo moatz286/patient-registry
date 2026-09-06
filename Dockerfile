@@ -17,6 +17,10 @@ FROM node:22-bullseye-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 RUN groupadd -g 1001 patientregistry && useradd -u 1001 -g patientregistry patientregistry
+# Pulls in the latest bundled sigstore (fixes CVE-2026-48815); remaining CVEs
+# in npm CLI's own bundled deps are tracked in .trivyignore — npm isn't
+# invoked at runtime, only the compiled app is.
+RUN npm install -g npm@latest && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package*.json ./
