@@ -1,0 +1,129 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, development]
+    paths:
+      - 'src/**'
+      - 'prisma/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - 'package*.json'
+      - '.github/workflows/main.yml'
+  workflow_dispatch:
+
+env:
+  GAR_LOCATION: me-central1
+  REPOSITORY: patient-registry
+  IMAGE_NAME: api
+  PROJECT_ID: patient-registry-126975
+  JOB_NAME: patient-registry-migrate
+  KMS_PROJECT_ID: patient-registry-126975
+  KMS_LOCATION: global
+  KMS_KEY_RING: patient-registry
+  KMS_KEY_NAME: patient-pii
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/421291418909/locations/global/workloadIdentityPools/github-pool/providers/github-provider'
+          service_account: 'github-actions-sa@patient-registry-126975.iam.gserviceaccount.com'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.GAR_LOCATION }}-docker.pkg.dev --quiet
+
+      - name: Set environment-specific variables
+        id: env
+        run: |
+          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+            echo "service=patient-registry-api" >> $GITHUB_OUTPUT
+            echo "node_env=production" >> $GITHUB_OUTPUT
+            echo "db_secret=DATABASE_URL_PROD:latest" >> $GITHUB_OUTPUT
+            echo "min_instances=0" >> $GITHUB_OUTPUT
+          else
+            echo "service=patient-registry-api-staging" >> $GITHUB_OUTPUT
+            echo "node_env=staging" >> $GITHUB_OUTPUT
+            echo "db_secret=DATABASE_URL_STAGING:latest" >> $GITHUB_OUTPUT
+            echo "min_instances=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+
+      - name: Build and push Docker image
+        id: build
+        run: |
+          FULL_TAG="${{ env.GAR_LOCATION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPOSITORY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+          docker build -t "$FULL_TAG" .
+          docker push "$FULL_TAG"
+          echo "full_tag=$FULL_TAG" >> $GITHUB_OUTPUT
+
+      - name: Scan container image for vulnerabilities
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.build.outputs.full_tag }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Run database migrations
+        run: |
+          gcloud run jobs update ${{ env.JOB_NAME }} \
+            --image ${{ steps.build.outputs.full_tag }} \
+            --region ${{ env.GAR_LOCATION }} \
+            --update-secrets DATABASE_URL=${{ steps.env.outputs.db_secret }} \
+            --command npx \
+            --args=prisma,migrate,deploy
+          gcloud run jobs execute ${{ env.JOB_NAME }} \
+            --region ${{ env.GAR_LOCATION }} \
+            --wait
+
+      - name: Deploy API to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ steps.env.outputs.service }}
+          image: ${{ steps.build.outputs.full_tag }}
+          region: ${{ env.GAR_LOCATION }}
+          flags: |
+            --service-account=cloud-run-sa@${{ env.PROJECT_ID }}.iam.gserviceaccount.com
+            --vpc-connector=projects/${{ env.PROJECT_ID }}/locations/${{ env.GAR_LOCATION }}/connectors/patient-reg-connector
+            --vpc-egress=private-ranges-only
+            --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.GAR_LOCATION }}:patient-registry-postgres
+            --memory=512Mi
+            --cpu=1
+            --concurrency=80
+            --min-instances=${{ steps.env.outputs.min_instances }}
+            --max-instances=3
+          env_vars: |
+            NODE_ENV=${{ steps.env.outputs.node_env }}
+            KMS_PROJECT_ID=${{ env.KMS_PROJECT_ID }}
+            KMS_LOCATION=${{ env.KMS_LOCATION }}
+            KMS_KEY_RING=${{ env.KMS_KEY_RING }}
+            KMS_KEY_NAME=${{ env.KMS_KEY_NAME }}
+          secrets: |
+            DATABASE_URL=${{ steps.env.outputs.db_secret }}
+            REGISTRY_JWT_SECRET=REGISTRY_JWT_SECRET:latest
+
+      - name: Grant public access
+        run: |
+          gcloud run services add-iam-policy-binding ${{ steps.env.outputs.service }} \
+            --region=${{ env.GAR_LOCATION }} \
+            --member="allUsers" \
+            --role="roles/run.invoker"
