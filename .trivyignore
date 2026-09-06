@@ -15,3 +15,8 @@ CVE-2026-69152
 CVE-2026-69192
 CVE-2026-9496
 CVE-2026-33671
+
+# tar@7.5.19, also bundled inside the globally-installed npm CLI (see above) —
+# npm@latest moved to this version, which carries its own newer CVE not yet
+# fixed upstream (fix ships in 7.5.21). Same reasoning: unreachable at runtime.
+CVE-2026-73566
