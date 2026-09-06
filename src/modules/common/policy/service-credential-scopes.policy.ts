@@ -1,0 +1,12 @@
+export const SERVICE_CREDENTIAL_SCOPES = [
+  'CONSENT_VERIFY',
+  'PATIENT_LOOKUP',
+  'PATIENT_REGISTER',
+  'PATIENT_MERGE',
+  'PATIENT_READ_FULL',
+  'TOKEN_EXCHANGE',
+] as const;
+
+export type ServiceCredentialScope = (typeof SERVICE_CREDENTIAL_SCOPES)[number];
+
+export const MAX_ACTIVE_CREDENTIALS_PER_ORG = 5;

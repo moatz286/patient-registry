@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: postgres:15
+    container_name: patient-registry-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-patient_registry}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - patient-registry-network
+
+  api:
+    build: .
+    container_name: patient-registry-api
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-patient_registry}?schema=public
+    volumes:
+      - ./prisma/migrations:/app/prisma/migrations:ro
+    networks:
+      - patient-registry-network
+    command: sh -c "npx prisma migrate deploy && node dist/src/main"
+
+volumes:
+  postgres_data:
+
+networks:
+  patient-registry-network:
+    driver: bridge

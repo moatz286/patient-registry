@@ -1,0 +1,383 @@
+# Terraform stub — describes the intended GCP footprint for the patient
+# registry service. Not yet applied; review before running `terraform apply`.
+# Mirrors the Sudarad repo's infra conventions (flat root .tf files, GCS
+# backend, staging/prod distinguished by resource naming, Workload Identity
+# Federation for CI — no static service-account keys).
+
+terraform {
+  backend "gcs" {
+    bucket = "patient-registry-terraform-state"
+    prefix = "terraform/state"
+  }
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "6.8.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.0"
+    }
+  }
+}
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+# ==================== NETWORKING ====================
+
+resource "google_compute_network" "vpc" {
+  name                    = "patient-registry-vpc"
+  auto_create_subnetworks = false
+}
+
+resource "google_compute_subnetwork" "subnet" {
+  name                     = "patient-registry-subnet"
+  ip_cidr_range            = "10.0.0.0/24"
+  region                   = var.region
+  network                  = google_compute_network.vpc.id
+  private_ip_google_access = true
+}
+
+resource "google_compute_global_address" "private_ip_alloc" {
+  name          = "google-managed-services-patient-registry-vpc"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 16
+  network       = google_compute_network.vpc.id
+}
+
+resource "google_service_networking_connection" "default" {
+  network                 = google_compute_network.vpc.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = [google_compute_global_address.private_ip_alloc.name]
+}
+
+resource "google_vpc_access_connector" "connector" {
+  name          = "patient-registry-connector"
+  region        = var.region
+  network       = google_compute_network.vpc.name
+  ip_cidr_range = "10.8.0.0/28"
+  min_instances = 2
+  max_instances = 3
+
+  depends_on = [google_service_networking_connection.default]
+}
+
+# ==================== CLOUD SQL POSTGRES ====================
+
+resource "google_sql_database_instance" "patient_registry_postgres" {
+  name                = "patient-registry-postgres"
+  database_version    = "POSTGRES_15"
+  region              = var.region
+  deletion_protection = true
+
+  depends_on = [google_service_networking_connection.default]
+
+  settings {
+    tier = "db-f1-micro"
+
+    ip_configuration {
+      ipv4_enabled                                  = false
+      private_network                               = google_compute_network.vpc.id
+      enable_private_path_for_google_cloud_services = true
+    }
+
+    backup_configuration {
+      enabled    = true
+      start_time = "02:00"
+    }
+  }
+}
+
+resource "google_sql_database" "database_staging" {
+  name     = "patient_registry_staging"
+  instance = google_sql_database_instance.patient_registry_postgres.name
+}
+
+resource "google_sql_database" "database_prod" {
+  name     = "patient_registry_prod"
+  instance = google_sql_database_instance.patient_registry_postgres.name
+}
+
+resource "random_password" "db_password_staging" {
+  length  = 24
+  special = false
+}
+
+resource "random_password" "db_password_prod" {
+  length  = 24
+  special = false
+}
+
+resource "google_sql_user" "app_user_staging" {
+  name     = "patient-registry-app-staging"
+  instance = google_sql_database_instance.patient_registry_postgres.name
+  password = random_password.db_password_staging.result
+}
+
+resource "google_sql_user" "app_user_prod" {
+  name     = "patient-registry-app-prod"
+  instance = google_sql_database_instance.patient_registry_postgres.name
+  password = random_password.db_password_prod.result
+}
+
+# ==================== CLOUD KMS (envelope encryption for PII) ====================
+#
+# The app never gets Encrypt/Decrypt without going through this key, and this
+# service account is granted ONLY cryptoKeyEncrypterDecrypter — never
+# cryptoKeyAdmin or the ability to export key material. Rotation is handled by
+# a KMS rotation policy, not by the app.
+
+resource "google_kms_key_ring" "patient_registry" {
+  name     = "patient-registry"
+  location = "global"
+}
+
+resource "google_kms_crypto_key" "patient_pii" {
+  name            = "patient-pii"
+  key_ring        = google_kms_key_ring.patient_registry.id
+  rotation_period = "7776000s" # 90 days
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# ==================== SERVICE ACCOUNTS ====================
+
+resource "google_service_account" "cloud_run_sa" {
+  account_id   = "cloud-run-sa"
+  display_name = "Patient Registry Cloud Run Service Account"
+}
+
+resource "google_service_account" "github_actions_sa" {
+  account_id   = "github-actions-sa"
+  display_name = "GitHub Actions Service Account"
+  description  = "Used by GitHub Actions for CI/CD"
+  project      = var.project_id
+}
+
+resource "google_project_iam_member" "cloud_run_permissions" {
+  for_each = toset([
+    "roles/cloudsql.client",
+    "roles/secretmanager.secretAccessor",
+  ])
+
+  project = var.project_id
+  role    = each.key
+  member  = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_kms_crypto_key_iam_member" "cloud_run_kms_access" {
+  crypto_key_id = google_kms_crypto_key.patient_pii.id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_project_iam_member" "github_actions_permissions" {
+  for_each = toset([
+    "roles/run.admin",
+    "roles/artifactregistry.writer",
+    "roles/iam.serviceAccountUser",
+  ])
+
+  project = var.project_id
+  role    = each.key
+  member  = "serviceAccount:${google_service_account.github_actions_sa.email}"
+}
+
+# ==================== WORKLOAD IDENTITY FEDERATION (GitHub Actions) ====================
+
+resource "google_iam_workload_identity_pool" "github_pool" {
+  workload_identity_pool_id = "github-pool"
+  display_name              = "GitHub Actions Pool"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github_provider" {
+  workload_identity_pool_id         = google_iam_workload_identity_pool.github_pool.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-provider"
+  display_name                       = "GitHub Provider"
+
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "workload_identity_auth" {
+  service_account_id = google_service_account.github_actions_sa.name
+  role                = "roles/iam.workloadIdentityUser"
+  member              = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_pool.name}/attribute.repository/${var.github_repository}"
+}
+
+resource "google_service_account_iam_member" "github_impersonate_cloud_run" {
+  service_account_id = google_service_account.cloud_run_sa.name
+  role                = "roles/iam.serviceAccountUser"
+  member              = "serviceAccount:${google_service_account.github_actions_sa.email}"
+}
+
+# ==================== SECRET MANAGER ====================
+
+resource "google_secret_manager_secret" "registry_jwt_secret" {
+  secret_id = "REGISTRY_JWT_SECRET"
+  replication {
+    auto {}
+  }
+}
+
+resource "random_password" "registry_jwt_secret" {
+  length  = 48
+  special = false
+}
+
+resource "google_secret_manager_secret_version" "registry_jwt_secret_version" {
+  secret      = google_secret_manager_secret.registry_jwt_secret.id
+  secret_data = random_password.registry_jwt_secret.result
+}
+
+resource "google_secret_manager_secret" "db_url_prod" {
+  secret_id = "DATABASE_URL_PROD"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "db_url_prod_version" {
+  secret = google_secret_manager_secret.db_url_prod.id
+  secret_data = "postgresql://${google_sql_user.app_user_prod.name}:${random_password.db_password_prod.result}@${google_sql_database_instance.patient_registry_postgres.private_ip_address}:5432/${google_sql_database.database_prod.name}?schema=public"
+}
+
+resource "google_secret_manager_secret" "db_url_staging" {
+  secret_id = "DATABASE_URL_STAGING"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "db_url_staging_version" {
+  secret = google_secret_manager_secret.db_url_staging.id
+  secret_data = "postgresql://${google_sql_user.app_user_staging.name}:${random_password.db_password_staging.result}@${google_sql_database_instance.patient_registry_postgres.private_ip_address}:5432/${google_sql_database.database_staging.name}?schema=public"
+}
+
+resource "google_secret_manager_secret_iam_member" "cloud_run_jwt_access" {
+  secret_id = google_secret_manager_secret.registry_jwt_secret.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "cloud_run_db_prod_access" {
+  secret_id = google_secret_manager_secret.db_url_prod.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "cloud_run_db_staging_access" {
+  secret_id = google_secret_manager_secret.db_url_staging.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+# ==================== ARTIFACT REGISTRY ====================
+
+resource "google_artifact_registry_repository" "cloud_run_source_deploy" {
+  location      = var.region
+  repository_id = "patient-registry"
+  format        = "DOCKER"
+}
+
+resource "google_artifact_registry_repository_iam_member" "github_actions_push" {
+  location   = google_artifact_registry_repository.cloud_run_source_deploy.location
+  repository = google_artifact_registry_repository.cloud_run_source_deploy.name
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.github_actions_sa.email}"
+}
+
+# ==================== CLOUD RUN ====================
+#
+# CI runs `prisma migrate deploy` via this job before deploying the API
+# service, the same sequencing Sudarad uses.
+
+resource "google_cloud_run_v2_job" "database_migrate" {
+  name     = "patient-registry-migrate"
+  location = var.region
+
+  template {
+    template {
+      containers {
+        image   = "${var.region}-docker.pkg.dev/${var.project_id}/patient-registry/api:latest"
+        command = ["npx"]
+        args    = ["prisma", "migrate", "deploy"]
+      }
+      vpc_access {
+        connector = google_vpc_access_connector.connector.id
+        egress    = "PRIVATE_RANGES_ONLY"
+      }
+      service_account = google_service_account.cloud_run_sa.email
+    }
+  }
+}
+
+resource "google_cloud_run_v2_service" "api" {
+  name     = "patient-registry-api"
+  location = var.region
+
+  template {
+    containers {
+      image = "${var.region}-docker.pkg.dev/${var.project_id}/patient-registry/api:latest"
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    vpc_access {
+      connector = google_vpc_access_connector.connector.id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    service_account = google_service_account.cloud_run_sa.email
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 3
+    }
+  }
+}
+
+# ==================== MONITORING ====================
+
+resource "google_monitoring_notification_channel" "email_alert" {
+  display_name = "Patient Registry Alerts"
+  type         = "email"
+  labels = {
+    email_address = var.alert_email
+  }
+}
+
+resource "google_monitoring_alert_policy" "api_5xx" {
+  display_name = "Patient Registry API 5xx spike"
+  combiner     = "OR"
+  conditions {
+    display_name = "5xx rate"
+    condition_threshold {
+      filter          = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"patient-registry-api\" AND metric.type=\"run.googleapis.com/request_count\" AND metric.labels.response_code_class=\"5xx\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 5
+      duration        = "60s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_RATE"
+      }
+    }
+  }
+  notification_channels = [google_monitoring_notification_channel.email_alert.name]
+}
+
+data "google_project" "project" {}

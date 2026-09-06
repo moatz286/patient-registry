@@ -1,0 +1,263 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum IdType {
+  NATIONAL_ID
+  PASSPORT
+  GUARDIAN_ID
+}
+
+enum Sex {
+  MALE
+  FEMALE
+  OTHER
+  UNKNOWN
+}
+
+enum GranteeType {
+  FACILITY
+  PHYSICIAN
+  APPLICATION
+}
+
+enum GrantedVia {
+  PATIENT_APP
+  FACILITY_STAFF
+  BREAK_GLASS
+}
+
+enum ActorType {
+  STAFF_USER
+  SERVICE_CREDENTIAL
+  PATIENT
+  SYSTEM
+}
+
+enum AuditOutcome {
+  ALLOW
+  DENY
+  ERROR
+}
+
+enum DuplicateStatus {
+  PENDING
+  CONFIRMED_DUPLICATE
+  REJECTED
+}
+
+enum OrgType {
+  TELERADIOLOGY
+  HOSPITAL
+  LAB
+  OTHER
+}
+
+enum OrgStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  REJECTED
+  SUSPENDED
+}
+
+enum OtpPurpose {
+  PATIENT_LOGIN
+}
+
+// Envelope-encrypted PII. Stored as JSON: { kmsKeyVersion, wrappedDek, iv, authTag, ciphertext } — all base64.
+// See ARCHITECTURE.md §6.1 — decrypting requires a live KMS call, a DB snapshot alone is not enough.
+
+model Patient {
+  id                  String    @id @default(uuid())
+  nationalIdHash      String    @unique
+  nationalIdEncrypted Json
+  idType              IdType
+  guardianRelationship String?
+  name                String
+  dob                 DateTime  @db.Date
+  sex                 Sex
+  // Not unique — a guardian and their dependents can share one phone.
+  // OTP login is keyed by nationalIdHash (see OtpRequest.patientId); this
+  // hash exists only for admin/support lookup by phone.
+  phoneHash           String
+  phoneEncrypted      Json
+  phoneVerifiedAt     DateTime?
+  createdAt           DateTime  @default(now())
+
+  mergedIntoId String?
+  mergedInto   Patient?  @relation("PatientMerge", fields: [mergedIntoId], references: [id])
+  mergedFrom   Patient[] @relation("PatientMerge")
+
+  consentGrants ConsentGrant[]
+  otpRequests   OtpRequest[]
+  duplicatesAsA DuplicateCandidate[] @relation("DuplicateA")
+  duplicatesAsB DuplicateCandidate[] @relation("DuplicateB")
+
+  @@index([mergedIntoId])
+  @@index([name, dob])
+  @@index([phoneHash])
+}
+
+model ConsentGrant {
+  id                   String      @id @default(uuid())
+  patientId            String
+  patient              Patient     @relation(fields: [patientId], references: [id])
+  granteeType          GranteeType
+  granteeId            String
+  scope                String
+  grantedAt            DateTime    @default(now())
+  expiresAt            DateTime?
+  revokedAt            DateTime?
+  grantedVia           GrantedVia
+  grantedByStaffUserId String?
+
+  @@index([patientId, granteeType, granteeId, scope])
+  @@index([granteeType, granteeId])
+}
+
+// Append-only. UPDATE/DELETE privileges are revoked at the DB level for the
+// app role in the migration that creates this table — see
+// 20260905000200_lock_down_access_audit_log/migration.sql.
+model AccessAuditLog {
+  id              String       @id @default(uuid())
+  occurredAt      DateTime     @default(now())
+  actorType       ActorType
+  actorId         String?
+  organizationId  String?
+  action          String
+  targetPatientId String?
+  outcome         AuditOutcome
+  metadata        Json?
+
+  @@index([occurredAt])
+  @@index([targetPatientId])
+  @@index([organizationId])
+}
+
+model DuplicateCandidate {
+  id           String          @id @default(uuid())
+  patientAId   String
+  patientA     Patient         @relation("DuplicateA", fields: [patientAId], references: [id])
+  patientBId   String
+  patientB     Patient         @relation("DuplicateB", fields: [patientBId], references: [id])
+  matchReason  String
+  status       DuplicateStatus @default(PENDING)
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime        @default(now())
+
+  @@unique([patientAId, patientBId])
+  @@index([status])
+}
+
+model Organization {
+  id                String    @id @default(uuid())
+  name              String
+  orgType           OrgType
+  status            OrgStatus @default(PENDING_VERIFICATION)
+  contactName       String
+  contactPhone      String
+  contactEmail      String
+  proofOfLegitimacy String
+  statusReason      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  staffUsers         StaffUser[]
+  serviceCredentials ServiceCredential[]
+  tokenExchangeKeys  OrgTokenExchangeKey[]
+
+  @@index([status])
+}
+
+model StaffUser {
+  id              String       @id @default(uuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  // Globally unique, not per-org — login is by email alone, so ambiguity
+  // across two orgs sharing an email must be impossible by construction.
+  email           String       @unique
+  passwordHash    String?
+  externalSubject String?
+  roles           String[]
+  isActive        Boolean      @default(true)
+  // Registry-operator flag, independent of the owning org's orgType — never
+  // settable via any API endpoint, only by direct DB seed/operation. Gates
+  // Zone C endpoints (org review queue, approve/reject/suspend).
+  isRegistryAdmin Boolean      @default(false)
+  createdAt       DateTime     @default(now())
+
+  @@unique([organizationId, externalSubject])
+  @@index([organizationId])
+}
+
+model ServiceCredential {
+  id               String       @id @default(uuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  clientId         String       @unique
+  clientSecretHash String
+  scope            String[]
+  label            String?
+  createdAt        DateTime     @default(now())
+  lastUsedAt       DateTime?
+  revokedAt        DateTime?
+
+  @@index([organizationId])
+}
+
+model OrgTokenExchangeKey {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  kid            String       @unique
+  publicKey      String
+  createdAt      DateTime     @default(now())
+  revokedAt      DateTime?
+
+  @@index([organizationId])
+}
+
+// Single-use replay guard for token-exchange assertion JWTs (see
+// ARCHITECTURE.md §3.4c) — the primary key makes replay a constraint
+// violation, not just a checked condition.
+model ConsumedAssertionJti {
+  jti            String   @id
+  organizationId String
+  consumedAt     DateTime @default(now())
+  expiresAt      DateTime
+
+  @@index([expiresAt])
+}
+
+// Keyed by patientId, not phone — login is "by national ID" per spec; the
+// code is only ever sent to that patient's phone-on-file, never a
+// caller-supplied phone.
+model OtpRequest {
+  id          String     @id @default(uuid())
+  patientId   String
+  patient     Patient    @relation(fields: [patientId], references: [id])
+  purpose     OtpPurpose @default(PATIENT_LOGIN)
+  codeHash    String
+  attempts    Int        @default(0)
+  maxAttempts Int        @default(5)
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@index([patientId, purpose])
+}
+
+// Independent of @nestjs/throttler's sliding window — a fixed lockout keyed
+// by hash, never by the raw value, for lookup/OTP/login endpoints.
+model AttemptLockout {
+  key         String    @id
+  attempts    Int       @default(1)
+  lockedUntil DateTime?
+  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime  @default(now())
+}

@@ -1,0 +1,50 @@
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { PatientsService } from './patients.service';
+import { CreatePatientDto } from './dto/create-patient.dto';
+import { LookupPatientQueryDto } from './dto/lookup-patient-query.dto';
+import { MergePatientDto } from './dto/merge-patient.dto';
+import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
+import { RequireScope } from '../common/decorators/require-scope.decorator';
+import { RegistryAdminOnly } from '../common/decorators/registry-admin-only.decorator';
+import { CurrentActor } from '../common/decorators/current-actor.decorator';
+import { Actor } from '../common/actor/actor.types';
+
+@Controller('patients')
+export class PatientsController {
+  constructor(private readonly patientsService: PatientsService) {}
+
+  @RequireActorType('STAFF_USER')
+  @Post()
+  register(@Body() dto: CreatePatientDto, @CurrentActor() actor: Actor) {
+    return this.patientsService.register(dto, actor);
+  }
+
+  // Service-to-service only — never logs the raw national ID.
+  @RequireActorType('SERVICE_CREDENTIAL')
+  @RequireScope('PATIENT_LOOKUP')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Get('lookup')
+  lookup(@Query() query: LookupPatientQueryDto, @CurrentActor() actor: Actor) {
+    return this.patientsService.lookupByNationalId(query.nationalId, actor);
+  }
+
+  @Get(':id')
+  getById(
+    @Param('id') id: string,
+    @Query('detail') detail: string | undefined,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.patientsService.getById(id, detail === 'full', actor);
+  }
+
+  @RegistryAdminOnly()
+  @Post(':id/merge')
+  merge(
+    @Param('id') id: string,
+    @Body() dto: MergePatientDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.patientsService.merge(id, dto.intoPatientId, actor);
+  }
+}

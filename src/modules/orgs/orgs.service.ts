@@ -1,0 +1,273 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import * as argon2 from 'argon2';
+import { OrgStatus } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { AuditLogService } from '../audit/audit-log.service';
+import { generateSecret } from '../common/crypto/secret.util';
+import { ORG_ADMIN_ROLE } from '../common/policy/org-roles.policy';
+import { MAX_ACTIVE_CREDENTIALS_PER_ORG } from '../common/policy/service-credential-scopes.policy';
+import { SignupOrgDto } from './dto/signup-org.dto';
+import { CreateCredentialDto } from './dto/create-credential.dto';
+import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
+import { Actor } from '../common/actor/actor.types';
+
+@Injectable()
+export class OrgsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLog: AuditLogService,
+  ) {}
+
+  async signup(dto: SignupOrgDto) {
+    const passwordHash = await argon2.hash(dto.staffPassword);
+
+    const organization = await this.prisma.organization.create({
+      data: {
+        name: dto.name,
+        orgType: dto.orgType,
+        contactName: dto.contactName,
+        contactPhone: dto.contactPhone,
+        contactEmail: dto.contactEmail,
+        proofOfLegitimacy: dto.proofOfLegitimacy,
+        staffUsers: {
+          create: {
+            email: dto.contactEmail,
+            passwordHash,
+            roles: [ORG_ADMIN_ROLE],
+          },
+        },
+      },
+      include: { staffUsers: true },
+    });
+
+    await this.auditLog.record({
+      actorType: 'SYSTEM',
+      organizationId: organization.id,
+      action: 'ORG_SIGNUP',
+      outcome: 'ALLOW',
+    });
+
+    return {
+      organizationId: organization.id,
+      status: organization.status,
+      staffUserId: organization.staffUsers[0].id,
+    };
+  }
+
+  async listByStatus(status?: OrgStatus) {
+    return this.prisma.organization.findMany({
+      where: status ? { status } : undefined,
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  async approve(orgId: string, admin: Actor) {
+    const organization = await this.requireOrg(orgId);
+    if (organization.status === 'REJECTED') {
+      throw new BadRequestException(
+        'A rejected organization cannot be approved — it must sign up again',
+      );
+    }
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data: { status: 'ACTIVE', statusReason: null },
+    });
+    await this.logStatusChange(admin, orgId, 'ORG_APPROVED');
+    return updated;
+  }
+
+  async reject(orgId: string, reason: string, admin: Actor) {
+    await this.requireOrg(orgId);
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data: { status: 'REJECTED', statusReason: reason },
+    });
+    await this.logStatusChange(admin, orgId, 'ORG_REJECTED', reason);
+    return updated;
+  }
+
+  async suspend(orgId: string, reason: string, admin: Actor) {
+    await this.requireOrg(orgId);
+    const updated = await this.prisma.organization.update({
+      where: { id: orgId },
+      data: { status: 'SUSPENDED', statusReason: reason },
+    });
+    await this.logStatusChange(admin, orgId, 'ORG_SUSPENDED', reason);
+    return updated;
+  }
+
+  async createCredential(
+    orgId: string,
+    dto: CreateCredentialDto,
+    actor: Actor,
+  ) {
+    this.requireSameOrg(orgId, actor);
+    const activeCount = await this.prisma.serviceCredential.count({
+      where: { organizationId: orgId, revokedAt: null },
+    });
+    if (activeCount >= MAX_ACTIVE_CREDENTIALS_PER_ORG) {
+      throw new ConflictException(
+        `Max ${MAX_ACTIVE_CREDENTIALS_PER_ORG} active credentials per organization`,
+      );
+    }
+
+    const clientId = generateSecret(16);
+    const clientSecret = generateSecret(32);
+    const clientSecretHash = await argon2.hash(clientSecret);
+
+    const credential = await this.prisma.serviceCredential.create({
+      data: {
+        organizationId: orgId,
+        clientId,
+        clientSecretHash,
+        scope: dto.scope,
+        label: dto.label,
+      },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'CREDENTIAL_CREATED',
+      outcome: 'ALLOW',
+      metadata: { credentialId: credential.id, scope: dto.scope },
+    });
+
+    return {
+      id: credential.id,
+      clientId,
+      clientSecret, // shown once — never retrievable again
+      scope: credential.scope,
+      createdAt: credential.createdAt,
+    };
+  }
+
+  async listCredentials(orgId: string, actor: Actor) {
+    this.requireSameOrg(orgId, actor);
+    const credentials = await this.prisma.serviceCredential.findMany({
+      where: { organizationId: orgId },
+      select: {
+        id: true,
+        clientId: true,
+        scope: true,
+        label: true,
+        createdAt: true,
+        lastUsedAt: true,
+        revokedAt: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return credentials;
+  }
+
+  async rotateCredential(orgId: string, credentialId: string, actor: Actor) {
+    this.requireSameOrg(orgId, actor);
+    const credential = await this.requireCredential(orgId, credentialId);
+    if (credential.revokedAt)
+      throw new BadRequestException('Cannot rotate a revoked credential');
+
+    const clientSecret = generateSecret(32);
+    const clientSecretHash = await argon2.hash(clientSecret);
+    await this.prisma.serviceCredential.update({
+      where: { id: credentialId },
+      data: { clientSecretHash },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'CREDENTIAL_ROTATED',
+      outcome: 'ALLOW',
+      metadata: { credentialId },
+    });
+
+    return { id: credential.id, clientId: credential.clientId, clientSecret };
+  }
+
+  async revokeCredential(orgId: string, credentialId: string, actor: Actor) {
+    this.requireSameOrg(orgId, actor);
+    await this.requireCredential(orgId, credentialId);
+    await this.prisma.serviceCredential.update({
+      where: { id: credentialId },
+      data: { revokedAt: new Date() },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'CREDENTIAL_REVOKED',
+      outcome: 'ALLOW',
+      metadata: { credentialId },
+    });
+  }
+
+  async registerTokenExchangeKey(
+    orgId: string,
+    dto: RegisterTokenExchangeKeyDto,
+    actor: Actor,
+  ) {
+    this.requireSameOrg(orgId, actor);
+    const key = await this.prisma.orgTokenExchangeKey.create({
+      data: { organizationId: orgId, kid: dto.kid, publicKey: dto.publicKey },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'TOKEN_EXCHANGE_KEY_REGISTERED',
+      outcome: 'ALLOW',
+      metadata: { kid: dto.kid },
+    });
+
+    return { id: key.id, kid: key.kid, createdAt: key.createdAt };
+  }
+
+  private requireSameOrg(orgId: string, actor: Actor) {
+    if (actor.type !== 'STAFF_USER' || actor.organizationId !== orgId) {
+      throw new ForbiddenException('Cannot manage another organization');
+    }
+  }
+
+  private async requireOrg(orgId: string) {
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+    });
+    if (!organization) throw new NotFoundException('Organization not found');
+    return organization;
+  }
+
+  private async requireCredential(orgId: string, credentialId: string) {
+    const credential = await this.prisma.serviceCredential.findUnique({
+      where: { id: credentialId },
+    });
+    if (!credential || credential.organizationId !== orgId)
+      throw new NotFoundException('Credential not found');
+    return credential;
+  }
+
+  private async logStatusChange(
+    admin: Actor,
+    orgId: string,
+    action: string,
+    reason?: string,
+  ) {
+    await this.auditLog.record({
+      actorType: admin.type === 'STAFF_USER' ? 'STAFF_USER' : 'SYSTEM',
+      actorId: admin.type === 'STAFF_USER' ? admin.staffUserId : undefined,
+      organizationId: orgId,
+      action,
+      outcome: 'ALLOW',
+      metadata: reason ? { reason } : undefined,
+    });
+  }
+}
