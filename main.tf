@@ -57,7 +57,7 @@ resource "google_service_networking_connection" "default" {
 }
 
 resource "google_vpc_access_connector" "connector" {
-  name          = "patient-registry-connector"
+  name          = "patient-reg-connector"
   region        = var.region
   network       = google_compute_network.vpc.name
   ip_cidr_range = "10.8.0.0/28"
@@ -207,6 +207,8 @@ resource "google_iam_workload_identity_pool_provider" "github_provider" {
     "attribute.repository" = "assertion.repository"
   }
 
+  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
@@ -306,13 +308,15 @@ resource "google_artifact_registry_repository_iam_member" "github_actions_push" 
 # service, the same sequencing Sudarad uses.
 
 resource "google_cloud_run_v2_job" "database_migrate" {
-  name     = "patient-registry-migrate"
-  location = var.region
+  name                = "patient-registry-migrate"
+  location            = var.region
+  deletion_protection = false
 
   template {
     template {
       containers {
-        image   = "${var.region}-docker.pkg.dev/${var.project_id}/patient-registry/api:latest"
+        # Placeholder image for initial creation; CI/CD replaces this on first deploy
+        image   = "us-docker.pkg.dev/cloudrun/container/hello"
         command = ["npx"]
         args    = ["prisma", "migrate", "deploy"]
       }
@@ -323,15 +327,20 @@ resource "google_cloud_run_v2_job" "database_migrate" {
       service_account = google_service_account.cloud_run_sa.email
     }
   }
+
+  lifecycle {
+    ignore_changes = [template] # CI/CD manages image and env
+  }
 }
 
 resource "google_cloud_run_v2_service" "api" {
-  name     = "patient-registry-api"
-  location = var.region
+  name                = "patient-registry-api"
+  location            = var.region
+  deletion_protection = false
 
   template {
     containers {
-      image = "${var.region}-docker.pkg.dev/${var.project_id}/patient-registry/api:latest"
+      image = "us-docker.pkg.dev/cloudrun/container/hello" # Placeholder; CI/CD replaces
       resources {
         limits = {
           cpu    = "1"
@@ -348,6 +357,10 @@ resource "google_cloud_run_v2_service" "api" {
       min_instance_count = 0
       max_instance_count = 3
     }
+  }
+
+  lifecycle {
+    ignore_changes = [template]
   }
 }
 

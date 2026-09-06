@@ -1,6 +1,6 @@
 variable "project_id" {
   description = "GCP Project ID"
-  default     = "patient-registry"
+  default     = "patient-registry-126975"
 }
 
 variable "region" {
