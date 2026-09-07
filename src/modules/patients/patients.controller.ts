@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { PatientsService } from './patients.service';
 import { CreatePatientDto } from './dto/create-patient.dto';
@@ -27,6 +35,20 @@ export class PatientsController {
   @Get('lookup')
   lookup(@Query() query: LookupPatientQueryDto, @CurrentActor() actor: Actor) {
     return this.patientsService.lookupByNationalId(query.nationalId, actor);
+  }
+
+  // Lets a facility verify a patient's registry access token by simply
+  // forwarding it here — a standard "userinfo" pattern (like OAuth's
+  // /userinfo) that avoids needing a shared JWT-signing secret between
+  // the registry and every participating facility. Always resolves the
+  // caller's own id from the token, never a client-supplied one.
+  @RequireActorType('PATIENT')
+  @Get('me')
+  getMe(@CurrentActor() actor: Actor) {
+    if (actor.type !== 'PATIENT') {
+      throw new ForbiddenException('Not permitted');
+    }
+    return this.patientsService.getById(actor.patientId, false, actor);
   }
 
   @Get(':id')
