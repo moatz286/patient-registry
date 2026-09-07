@@ -51,6 +51,9 @@ export class PatientsController {
     return this.patientsService.getById(actor.patientId, false, actor);
   }
 
+  // Facility staff/services only — a PATIENT actor has their own GET
+  // /patients/me and must never be able to browse other patients by id.
+  @RequireActorType('STAFF_USER', 'SERVICE_CREDENTIAL')
   @Get(':id')
   getById(
     @Param('id') id: string,
