@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ActorType, AuditOutcome, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { QueryAuditLogDto } from './dto/query-audit-log.dto';
 
 export interface AuditEntry {
   actorType: ActorType;
@@ -31,5 +32,34 @@ export class AuditLogService {
         metadata: entry.metadata,
       },
     });
+  }
+
+  /** Registry-admin read path — the console's audit review screen. Offset
+   *  pagination is deliberate: this is a low-QPS admin-only query, filtered
+   *  by the indexed columns (occurredAt/organizationId/targetPatientId), not
+   *  a hot path that needs keyset pagination. */
+  async query(dto: QueryAuditLogDto) {
+    const page = dto.page ?? 1;
+    const limit = dto.limit ?? 50;
+
+    const where: Prisma.AccessAuditLogWhereInput = {
+      organizationId: dto.organizationId,
+      actorType: dto.actorType,
+      outcome: dto.outcome,
+      action: dto.action,
+      targetPatientId: dto.targetPatientId,
+    };
+
+    const [entries, total] = await Promise.all([
+      this.prisma.accessAuditLog.findMany({
+        where,
+        orderBy: { occurredAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.accessAuditLog.count({ where }),
+    ]);
+
+    return { entries, total, page, limit };
   }
 }
