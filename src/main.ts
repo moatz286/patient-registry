@@ -1,36 +1,48 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import type { Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // CORS — registered before helmet so preflight requests are answered
-  // immediately rather than passing through other middleware first. Every
-  // caller here authenticates with a Bearer/Basic header, never a cookie,
-  // so `credentials` stays off.
+  // CORS, handled explicitly rather than via app.enableCors()/the `cors`
+  // package — under this stack (NestJS 11 + Express 5), that combination
+  // silently never intercepts the OPTIONS preflight at all: it falls
+  // through to the router, which 404s (no controller has an OPTIONS
+  // handler), so the browser never sees an Access-Control-Allow-Origin
+  // header. Registered before helmet so preflight requests are answered
+  // immediately. Every real caller here authenticates with a
+  // Bearer/Basic header, never a cookie, so no Access-Control-Allow-
+  // Credentials is sent.
   const extraOrigins = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(/[,|]/)
         .map((o) => o.trim())
         .filter(Boolean)
     : [];
-  app.enableCors({
-    origin: (
-      origin: string | undefined,
-      callback: (err: Error | null, allow?: boolean) => void,
-    ) => {
-      // No Origin header means a server-to-server call (facility backends,
-      // curl) — never browser-originated, so it can't be a CSRF-style
-      // cross-origin request. Always allowed.
-      if (!origin || extraOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(null, false);
-      }
-    },
-    methods: ['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    // No Origin header means a server-to-server call (facility backends,
+    // curl) — never browser-originated, so nothing to allow-list here.
+    if (origin && extraOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader(
+      'Access-Control-Allow-Methods',
+      'GET, HEAD, POST, DELETE, OPTIONS',
+    );
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization',
+    );
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    next();
   });
 
   app.use(helmet());
