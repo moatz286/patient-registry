@@ -118,6 +118,7 @@ jobs:
             KMS_LOCATION=${{ env.KMS_LOCATION }}
             KMS_KEY_RING=${{ env.KMS_KEY_RING }}
             KMS_KEY_NAME=${{ env.KMS_KEY_NAME }}
+            CORS_ORIGIN=http://localhost:5173,http://localhost:5183
           secrets: |
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
             REGISTRY_JWT_SECRET=REGISTRY_JWT_SECRET:latest
