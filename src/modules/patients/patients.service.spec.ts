@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { PatientsService } from './patients.service';
 import { Actor } from '../common/actor/actor.types';
+import { sha256Hex } from '../common/crypto/hash.util';
 
 describe('PatientsService.getById — full-detail consent gate', () => {
   const patientRow = {
@@ -217,5 +218,119 @@ describe('PatientsService.resolveLive — cycle guard', () => {
         patients.a as unknown as Parameters<typeof service.resolveLive>[0],
       ),
     ).rejects.toThrow(/cycle detected/);
+  });
+});
+
+describe('PatientsService.verifyPhone — national-ID-squatting mitigation', () => {
+  const credentialActor: Actor = {
+    type: 'SERVICE_CREDENTIAL',
+    credentialId: 'cred-1',
+    organizationId: 'org-1',
+    scope: ['PATIENT_PHONE_VERIFY'],
+  };
+
+  const buildService = (
+    patientRow: {
+      id: string;
+      mergedIntoId: string | null;
+      phoneHash: string;
+      phoneVerifiedAt: Date | null;
+    } | null,
+  ) => {
+    const prisma = {
+      patient: {
+        findUnique: jest.fn().mockResolvedValue(patientRow),
+      },
+    };
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const service = new PatientsService(
+      prisma as any,
+      auditLog as any,
+      {} as any,
+      {} as any,
+    );
+    return { service, auditLog };
+  };
+
+  it('returns UNKNOWN when no patient exists for this national ID', async () => {
+    const { service, auditLog } = buildService(null);
+    const result = await service.verifyPhone(
+      '123-4567-8901',
+      '0511111111',
+      credentialActor,
+    );
+    expect(result).toEqual({ result: 'UNKNOWN' });
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'ALLOW',
+        metadata: { result: 'UNKNOWN' },
+      }),
+    );
+  });
+
+  it('returns UNKNOWN when the phone on file was never itself verified', async () => {
+    const { service } = buildService({
+      id: 'patient-1',
+      mergedIntoId: null,
+      phoneHash: sha256Hex('0511111111'),
+      phoneVerifiedAt: null,
+    });
+    const result = await service.verifyPhone(
+      '123-4567-8901',
+      '0599999999',
+      credentialActor,
+    );
+    expect(result).toEqual({ result: 'UNKNOWN' });
+  });
+
+  it('returns MATCH when the candidate phone matches a verified phone-of-record', async () => {
+    const { service } = buildService({
+      id: 'patient-1',
+      mergedIntoId: null,
+      phoneHash: sha256Hex('0511111111'),
+      phoneVerifiedAt: new Date(),
+    });
+    const result = await service.verifyPhone(
+      '123-4567-8901',
+      '0511111111',
+      credentialActor,
+    );
+    expect(result).toEqual({ result: 'MATCH' });
+  });
+
+  it('returns MISMATCH and audits it as a DENY when the phones differ', async () => {
+    const { service, auditLog } = buildService({
+      id: 'patient-1',
+      mergedIntoId: null,
+      phoneHash: sha256Hex('0511111111'),
+      phoneVerifiedAt: new Date(),
+    });
+    const result = await service.verifyPhone(
+      '123-4567-8901',
+      '0599999999',
+      credentialActor,
+    );
+    expect(result).toEqual({ result: 'MISMATCH' });
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'DENY',
+        metadata: { result: 'MISMATCH' },
+      }),
+    );
+  });
+
+  it('never includes the actual phone number in the response', async () => {
+    const { service } = buildService({
+      id: 'patient-1',
+      mergedIntoId: null,
+      phoneHash: sha256Hex('0511111111'),
+      phoneVerifiedAt: new Date(),
+    });
+    const result = await service.verifyPhone(
+      '123-4567-8901',
+      '0599999999',
+      credentialActor,
+    );
+    expect(Object.keys(result)).toEqual(['result']);
   });
 });

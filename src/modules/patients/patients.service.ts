@@ -117,6 +117,50 @@ export class PatientsService {
     return this.toMaskedView(await this.resolveLive(patient));
   }
 
+  // Answers "does this phone match the phone-of-record for this national
+  // ID" as MATCH/MISMATCH/UNKNOWN — never the phone itself, consistent with
+  // toMaskedView() never exposing phone. Lets a caller (Sudarad) catch
+  // national-ID squatting: a registrant typing someone else's national ID
+  // with their OWN phone gets MISMATCH, not a silent account creation.
+  // UNKNOWN (no patient on file, or a phone the registry never verified via
+  // its own OTP) is not a denial — a phone that was never itself verified
+  // isn't a trustworthy thing to compare against, so this can't do better
+  // than the caller's own trust-on-first-use for that case.
+  async verifyPhone(
+    rawNationalId: string,
+    candidatePhone: string,
+    actor: Actor,
+  ): Promise<{ result: 'MATCH' | 'MISMATCH' | 'UNKNOWN' }> {
+    const nationalIdHash = sha256Hex(normalizeNationalId(rawNationalId));
+    const patient = await this.prisma.patient.findUnique({
+      where: { nationalIdHash },
+    });
+
+    let result: 'MATCH' | 'MISMATCH' | 'UNKNOWN' = 'UNKNOWN';
+    let live: Patient | null = null;
+    if (patient) {
+      live = await this.resolveLive(patient);
+      if (live.phoneVerifiedAt) {
+        result =
+          sha256Hex(candidatePhone) === live.phoneHash ? 'MATCH' : 'MISMATCH';
+      }
+    }
+
+    await this.auditLog.record({
+      actorType: 'SERVICE_CREDENTIAL',
+      actorId:
+        actor.type === 'SERVICE_CREDENTIAL' ? actor.credentialId : undefined,
+      organizationId:
+        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+      action: 'PATIENT_PHONE_VERIFY',
+      outcome: result === 'MISMATCH' ? 'DENY' : 'ALLOW',
+      targetPatientId: live?.id,
+      metadata: { result },
+    });
+
+    return { result };
+  }
+
   async getById(id: string, wantFull: boolean, actor: Actor) {
     const patient = await this.requirePatient(id);
     const live = await this.resolveLive(patient);

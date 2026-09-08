@@ -310,7 +310,11 @@ Enforced structurally, not just by convention: national ID and phone are only ev
 
 `ServiceCredential` (client ID + secret, secret shown once and stored only as a hash thereafter) is the only way a facility's backend calls this API — this is not a public API surface. Every `ServiceCredential`-authenticated call is scope-checked (`CONSENT_VERIFY`, `PATIENT_LOOKUP`, `TOKEN_EXCHANGE`, etc.) in addition to the org-status check.
 
-### 6.6 UTC everywhere
+### 6.6 Phone-of-record verification (`POST /patients/verify-phone`)
+
+Registration at a facility is trust-on-first-use for national ID: the first account created against a given national ID is treated as its owner, with nothing to cross-check against on a brand-new record. `verify-phone` closes the gap for every registration *after* the first: a facility about to create an account for a national ID that already has a record here can ask "does this candidate phone match the phone-of-record," and gets back `MATCH` / `MISMATCH` / `UNKNOWN` — never the phone itself, matching `GET /patients/lookup`'s masked view. `MISMATCH` is a real signal a facility should act on (e.g. Sudarad blocks account creation on it); `UNKNOWN` (no record yet, or a phone this registry never itself verified via `/otp/verify`) is not a denial — there is nothing trustworthy to compare against yet, so a facility falls back to its own trust-on-first-use for that case. Gated by its own scope (`PATIENT_PHONE_VERIFY`), separate from `PATIENT_LOOKUP`, since it answers a fundamentally different question (a boolean comparison, not "does this national ID exist") and a caller shouldn't get one capability by asking for the other.
+
+### 6.7 UTC everywhere
 
 All timestamps — `createdAt`, `grantedAt`, `occurredAt`, JWT `iat`/`exp` — are stored and compared in UTC.
 

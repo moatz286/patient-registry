@@ -12,6 +12,7 @@ import { PatientsService } from './patients.service';
 import { CreatePatientDto } from './dto/create-patient.dto';
 import { LookupPatientQueryDto } from './dto/lookup-patient-query.dto';
 import { MergePatientDto } from './dto/merge-patient.dto';
+import { VerifyPhoneDto } from './dto/verify-phone.dto';
 import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
 import { RequireScope } from '../common/decorators/require-scope.decorator';
 import { RegistryAdminOnly } from '../common/decorators/registry-admin-only.decorator';
@@ -35,6 +36,16 @@ export class PatientsController {
   @Get('lookup')
   lookup(@Query() query: LookupPatientQueryDto, @CurrentActor() actor: Actor) {
     return this.patientsService.lookupByNationalId(query.nationalId, actor);
+  }
+
+  // Service-to-service only — a caller sends a candidate phone and gets
+  // back MATCH/MISMATCH/UNKNOWN, never the actual phone on file.
+  @RequireActorType('SERVICE_CREDENTIAL')
+  @RequireScope('PATIENT_PHONE_VERIFY')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('verify-phone')
+  verifyPhone(@Body() dto: VerifyPhoneDto, @CurrentActor() actor: Actor) {
+    return this.patientsService.verifyPhone(dto.nationalId, dto.phone, actor);
   }
 
   // Lets a facility verify a patient's registry access token by simply
