@@ -151,6 +151,21 @@ export class ConsentService {
     return updated;
   }
 
+  /** A facility's own view of the consent it holds — distinct from
+   *  listForPatient (patient-self or registry-admin only). Always scoped to
+   *  the caller's own organization as grantee; there is no way for a
+   *  STAFF_USER to list another facility's grants. */
+  async listForOrganization(actor: Actor) {
+    if (actor.type !== 'STAFF_USER') {
+      throw new ForbiddenException('Not permitted');
+    }
+
+    return this.prisma.consentGrant.findMany({
+      where: { granteeType: 'FACILITY', granteeId: actor.organizationId },
+      orderBy: { grantedAt: 'desc' },
+    });
+  }
+
   async listForPatient(patientId: string, actor: Actor) {
     const isOwningPatient =
       actor.type === 'PATIENT' && actor.patientId === patientId;

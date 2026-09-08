@@ -30,6 +30,14 @@ export class ConsentController {
     return this.consentService.create(dto, actor);
   }
 
+  // A facility's own view of the consent it holds — scoped to the caller's
+  // organization as grantee, never client-suppliable.
+  @RequireActorType('STAFF_USER')
+  @Get()
+  listForOrganization(@CurrentActor() actor: Actor) {
+    return this.consentService.listForOrganization(actor);
+  }
+
   @Delete(':id')
   revoke(@Param('id') id: string, @CurrentActor() actor: Actor) {
     return this.consentService.revoke(id, actor);
