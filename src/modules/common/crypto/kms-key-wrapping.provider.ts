@@ -32,9 +32,15 @@ export class KmsKeyWrappingProvider implements KeyWrappingProvider {
     };
   }
 
-  async unwrapDek(wrapped: Buffer, keyVersion: string): Promise<Buffer> {
+  /** `keyVersion` (the CryptoKeyVersion path recorded at encrypt time, e.g.
+   *  .../cryptoKeys/patient-pii/cryptoKeyVersions/1) is audit metadata only
+   *  — it is NOT accepted by KMS's symmetric decrypt RPC, which requires
+   *  the CryptoKey resource itself and resolves the version from the
+   *  ciphertext automatically. Passing the version path here fails with
+   *  INVALID_RESOURCE_TYPE. */
+  async unwrapDek(wrapped: Buffer): Promise<Buffer> {
     const [result] = await this.client.decrypt({
-      name: keyVersion ?? this.keyName,
+      name: this.keyName,
       ciphertext: wrapped,
     });
     return Buffer.from(result.plaintext as Uint8Array);
