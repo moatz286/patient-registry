@@ -5,16 +5,23 @@ import * as argon2 from 'argon2';
 // Seeds the registry's own internal operations org + its first registry
 // admin. isRegistryAdmin is never settable via any API endpoint — this
 // script (or an equivalent one-off DB operation) is the only way it's ever
-// set. Safe to re-run: no-ops if the admin already exists.
+// set. Safe to re-run: if the admin already exists, resets its password to
+// SEED_REGISTRY_ADMIN_PASSWORD rather than no-op'ing — otherwise a lost
+// password could never be rotated without direct DB access.
 async function main() {
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
 
   const adminEmail = process.env.SEED_REGISTRY_ADMIN_EMAIL ?? 'admin@registry.internal';
   const adminPassword = process.env.SEED_REGISTRY_ADMIN_PASSWORD ?? 'change-me-immediately';
+  const passwordHash = await argon2.hash(adminPassword);
 
   const existing = await prisma.staffUser.findUnique({ where: { email: adminEmail } });
   if (existing) {
-    console.log('Registry admin already seeded, skipping.');
+    await prisma.staffUser.update({
+      where: { id: existing.id },
+      data: { passwordHash, isRegistryAdmin: true, isActive: true },
+    });
+    console.log(`Registry admin ${adminEmail} already existed — password reset.`);
     await prisma.$disconnect();
     return;
   }
@@ -35,7 +42,7 @@ async function main() {
     data: {
       organizationId: org.id,
       email: adminEmail,
-      passwordHash: await argon2.hash(adminPassword),
+      passwordHash,
       roles: ['ADMIN'],
       isRegistryAdmin: true,
     },
