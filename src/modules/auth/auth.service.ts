@@ -82,6 +82,24 @@ export class AuthService {
     return { accessToken, expiresIn: STAFF_SESSION_TTL };
   }
 
+  async getMe(staffUserId: string) {
+    const staffUser = await this.prisma.staffUser.findUniqueOrThrow({
+      where: { id: staffUserId },
+      include: {
+        organization: {
+          select: { id: true, name: true, orgType: true, status: true },
+        },
+      },
+    });
+    return {
+      staffUserId: staffUser.id,
+      email: staffUser.email,
+      roles: staffUser.roles,
+      isRegistryAdmin: staffUser.isRegistryAdmin,
+      organization: staffUser.organization,
+    };
+  }
+
   async tokenExchange(dto: TokenExchangeDto, credentialActor: Actor) {
     if (
       credentialActor.type !== 'SERVICE_CREDENTIAL' ||

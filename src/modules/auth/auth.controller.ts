@@ -1,9 +1,16 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Post,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { TokenExchangeDto } from './dto/token-exchange.dto';
 import { Public } from '../common/decorators/public.decorator';
+import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
 import { CurrentActor } from '../common/decorators/current-actor.decorator';
 import { Actor } from '../common/actor/actor.types';
 
@@ -16,6 +23,19 @@ export class AuthController {
   @Post('login')
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  // Userinfo-style self-lookup for a StaffUser session — same pattern as the
+  // registry's GET /patients/me. Without this, a frontend has no way to
+  // learn its own organizationId/roles after login (the staff JWT carries
+  // only { sub, actorType }), which every org-scoped screen needs.
+  @RequireActorType('STAFF_USER')
+  @Get('me')
+  me(@CurrentActor() actor: Actor) {
+    if (actor.type !== 'STAFF_USER') {
+      throw new ForbiddenException('Not permitted');
+    }
+    return this.authService.getMe(actor.staffUserId);
   }
 
   // Not @Public() — the caller must present a valid ServiceCredential
