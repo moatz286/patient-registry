@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -13,6 +14,7 @@ import { SignupOrgDto } from './dto/signup-org.dto';
 import { StatusReasonDto } from './dto/status-reason.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
+import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { ListOrgsQueryDto } from './dto/list-orgs-query.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { RegistryAdminOnly } from '../common/decorators/registry-admin-only.decorator';
@@ -108,5 +110,25 @@ export class OrgsController {
     @CurrentActor() actor: Actor,
   ) {
     return this.orgsService.registerTokenExchangeKey(id, dto, actor);
+  }
+
+  @RequireRoles(ORG_ADMIN_ROLE)
+  @Get(':id/staff')
+  listStaff(@Param('id') id: string, @CurrentActor() actor: Actor) {
+    return this.orgsService.listStaff(id, actor);
+  }
+
+  // The only application path to grant an elevated role (ADMIN,
+  // CONSENT_MANAGER, ...) — auto-provisioning via token-exchange can only
+  // ever assign the lowest-privilege default. See ARCHITECTURE.md §3.4d.
+  @RequireRoles(ORG_ADMIN_ROLE)
+  @Patch(':id/staff/:staffId/roles')
+  updateStaffRoles(
+    @Param('id') id: string,
+    @Param('staffId') staffId: string,
+    @Body() dto: UpdateStaffRolesDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.orgsService.updateStaffRoles(id, staffId, dto, actor);
   }
 }

@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 export interface LockoutOptions {
@@ -26,21 +27,35 @@ export class LockoutService {
     }
   }
 
+  // A plain findUnique-then-upsert here is a check-then-write race: two
+  // concurrent failures for the same key can both read the same starting
+  // count and each write "+1", undercounting attempts and letting an
+  // attacker exceed maxAttempts. The increment itself must be atomic —
+  // done here as a single INSERT ... ON CONFLICT DO UPDATE that increments
+  // in the database, with lockedUntil applied as a second statement once
+  // we know the post-increment count (setting it twice under a race is
+  // harmless, since both writers agree on the same lockedUntil value).
   async recordFailure(key: string, options: LockoutOptions): Promise<void> {
-    const existing = await this.prisma.attemptLockout.findUnique({
-      where: { key },
-    });
-    const attempts = (existing?.attempts ?? 0) + 1;
-    const lockedUntil =
-      attempts >= options.maxAttempts
-        ? new Date(Date.now() + options.lockoutMinutes * 60_000)
-        : existing?.lockedUntil;
+    const rows = await this.prisma.$queryRaw<{ attempts: number }[]>(
+      Prisma.sql`
+        INSERT INTO "AttemptLockout" ("key", "attempts", "createdAt", "updatedAt")
+        VALUES (${key}, 1, now(), now())
+        ON CONFLICT ("key") DO UPDATE
+          SET "attempts" = "AttemptLockout"."attempts" + 1, "updatedAt" = now()
+        RETURNING "attempts"
+      `,
+    );
+    const attempts = rows[0].attempts;
 
-    await this.prisma.attemptLockout.upsert({
-      where: { key },
-      create: { key, attempts, lockedUntil },
-      update: { attempts, lockedUntil },
-    });
+    if (attempts >= options.maxAttempts) {
+      const lockedUntil = new Date(
+        Date.now() + options.lockoutMinutes * 60_000,
+      );
+      await this.prisma.attemptLockout.update({
+        where: { key },
+        data: { lockedUntil },
+      });
+    }
   }
 
   async reset(key: string): Promise<void> {

@@ -10,11 +10,15 @@ import { OrgStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { generateSecret } from '../common/crypto/secret.util';
-import { ORG_ADMIN_ROLE } from '../common/policy/org-roles.policy';
+import {
+  isValidRoleForOrgType,
+  ORG_ADMIN_ROLE,
+} from '../common/policy/org-roles.policy';
 import { MAX_ACTIVE_CREDENTIALS_PER_ORG } from '../common/policy/service-credential-scopes.policy';
 import { SignupOrgDto } from './dto/signup-org.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
+import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { Actor } from '../common/actor/actor.types';
 
 @Injectable()
@@ -230,6 +234,82 @@ export class OrgsService {
     });
 
     return { id: key.id, kid: key.kid, createdAt: key.createdAt };
+  }
+
+  async listStaff(orgId: string, actor: Actor) {
+    this.requireSameOrg(orgId, actor);
+    return this.prisma.staffUser.findMany({
+      where: { organizationId: orgId },
+      select: {
+        id: true,
+        email: true,
+        roles: true,
+        isActive: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  // Per ARCHITECTURE.md §3.4d: auto-provisioning (token-exchange) never
+  // grants an elevated role — escalating one is always this separate,
+  // explicit, audited action, gated on the acting staff user already
+  // holding ORG_ADMIN_ROLE in the same org (@RequireRoles on the route).
+  async updateStaffRoles(
+    orgId: string,
+    staffId: string,
+    dto: UpdateStaffRolesDto,
+    actor: Actor,
+  ) {
+    this.requireSameOrg(orgId, actor);
+    const organization = await this.requireOrg(orgId);
+    const target = await this.prisma.staffUser.findUnique({
+      where: { id: staffId },
+    });
+    if (!target || target.organizationId !== orgId) {
+      throw new NotFoundException('Staff user not found');
+    }
+
+    const invalidRoles = dto.roles.filter(
+      (role) => !isValidRoleForOrgType(organization.orgType, role),
+    );
+    if (invalidRoles.length > 0) {
+      throw new BadRequestException(
+        `Invalid role(s) for this organization type: ${invalidRoles.join(', ')}`,
+      );
+    }
+
+    if (!dto.roles.includes(ORG_ADMIN_ROLE)) {
+      const remainingAdmins = await this.prisma.staffUser.count({
+        where: {
+          organizationId: orgId,
+          id: { not: staffId },
+          roles: { has: ORG_ADMIN_ROLE },
+        },
+      });
+      if (remainingAdmins === 0) {
+        throw new ConflictException(
+          'Cannot remove the last admin from an organization',
+        );
+      }
+    }
+
+    const updated = await this.prisma.staffUser.update({
+      where: { id: staffId },
+      data: { roles: dto.roles },
+      select: { id: true, email: true, roles: true },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'STAFF_ROLES_UPDATED',
+      outcome: 'ALLOW',
+      metadata: { staffId, roles: dto.roles },
+    });
+
+    return updated;
   }
 
   private requireSameOrg(orgId: string, actor: Actor) {
