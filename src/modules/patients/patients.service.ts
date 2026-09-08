@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Patient } from '@prisma/client';
+import { Patient, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { EnvelopeEncryptionService } from '../common/crypto/envelope-encryption.service';
@@ -14,6 +14,7 @@ import { isFuzzyNameMatch } from '../common/matching/levenshtein.util';
 import { Actor } from '../common/actor/actor.types';
 import { CreatePatientDto } from './dto/create-patient.dto';
 import { EnvelopeCiphertext } from '../common/crypto/encryption.types';
+import { ConsentVerificationService } from '../consent/consent-verification.service';
 
 @Injectable()
 export class PatientsService {
@@ -21,6 +22,7 @@ export class PatientsService {
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
     private readonly encryption: EnvelopeEncryptionService,
+    private readonly consentVerification: ConsentVerificationService,
   ) {}
 
   async register(dto: CreatePatientDto, actor: Actor) {
@@ -41,19 +43,37 @@ export class PatientsService {
       this.encryption.encrypt(dto.phone),
     ]);
 
-    const patient = await this.prisma.patient.create({
-      data: {
-        nationalIdHash,
-        nationalIdEncrypted,
-        idType: dto.idType,
-        guardianRelationship: dto.guardianRelationship,
-        name: dto.name,
-        dob: new Date(dto.dob),
-        sex: dto.sex,
-        phoneHash: sha256Hex(dto.phone),
-        phoneEncrypted,
-      },
-    });
+    let patient: Patient;
+    try {
+      patient = await this.prisma.patient.create({
+        data: {
+          nationalIdHash,
+          nationalIdEncrypted,
+          idType: dto.idType,
+          guardianRelationship: dto.guardianRelationship,
+          name: dto.name,
+          dob: new Date(dto.dob),
+          sex: dto.sex,
+          phoneHash: sha256Hex(dto.phone),
+          phoneEncrypted,
+        },
+      });
+    } catch (err) {
+      // Two concurrent registrations for the same national ID can both pass
+      // the check above before either commits — the unique constraint is
+      // the real guard; translate its violation to the same 409 shape
+      // rather than letting a raw Prisma error surface as a 500.
+      if (isUniqueConstraintViolation(err, 'nationalIdHash')) {
+        const race = await this.prisma.patient.findUnique({
+          where: { nationalIdHash },
+        });
+        throw new ConflictException({
+          message: 'Patient already registered',
+          existingPatientId: race?.id,
+        });
+      }
+      throw err;
+    }
 
     await this.flagFuzzyDuplicates(patient);
 
@@ -114,6 +134,40 @@ export class PatientsService {
       );
     }
 
+    // Holding the elevated role/scope only proves this actor is the kind of
+    // caller allowed to ASK for full detail — it says nothing about whether
+    // THIS patient has actually consented to THIS facility seeing it. A
+    // registry admin is platform oversight, not a facility, and is exempt
+    // for the same reason they're exempt from facility-scoped consent
+    // grants everywhere else (org approval, duplicate merge). Every other
+    // caller must clear the same canonical consent check every other
+    // full-record access goes through — see ARCHITECTURE.md §4.
+    const isRegistryAdmin =
+      actor.type === 'STAFF_USER' && actor.isRegistryAdmin;
+    if (wantFull && !isRegistryAdmin) {
+      // canSeeFull guarantees actor.type is STAFF_USER or SERVICE_CREDENTIAL
+      // here — a PATIENT actor never satisfies canSeeFull.
+      if (actor.type !== 'STAFF_USER' && actor.type !== 'SERVICE_CREDENTIAL') {
+        throw new ForbiddenException('Not permitted');
+      }
+      const requestedByActorId =
+        actor.type === 'STAFF_USER' ? actor.staffUserId : actor.credentialId;
+      const verifyResult = await this.consentVerification.verify({
+        patientId: live.id,
+        granteeType: 'FACILITY',
+        granteeId: actor.organizationId,
+        scope: 'FULL_RECORD',
+        requestedByActorType: actor.type,
+        requestedByActorId,
+        requestedByOrganizationId: actor.organizationId,
+      });
+      if (!verifyResult.allow) {
+        throw new ForbiddenException(
+          'No active consent grant for full patient detail',
+        );
+      }
+    }
+
     await this.auditLog.record({
       actorType:
         actor.type === 'STAFF_USER' ? 'STAFF_USER' : 'SERVICE_CREDENTIAL',
@@ -136,17 +190,41 @@ export class PatientsService {
   async merge(loserId: string, survivorId: string, admin: Actor) {
     if (loserId === survivorId)
       throw new ConflictException('Cannot merge a patient into itself');
-    const loser = await this.requirePatient(loserId);
-    const survivor = await this.requirePatient(survivorId);
-    if (survivor.mergedIntoId)
-      throw new ConflictException(
-        'Target patient has itself been merged elsewhere',
-      );
 
-    const updated = await this.prisma.patient.update({
-      where: { id: loser.id },
-      data: { mergedIntoId: survivor.id },
-    });
+    // Serializable so two concurrent opposite-direction merges (A into B,
+    // B into A) can't both pass their pre-write checks — one must abort
+    // and retry once the other commits, rather than the two writes
+    // together forming a mergedIntoId cycle that would infinite-loop
+    // every future resolveLive() call on either patient.
+    const { loser, survivor, updated } = await this.prisma.$transaction(
+      async (tx) => {
+        const loserRow = await tx.patient.findUnique({
+          where: { id: loserId },
+        });
+        if (!loserRow) throw new NotFoundException('Patient not found');
+        const survivorRow = await tx.patient.findUnique({
+          where: { id: survivorId },
+        });
+        if (!survivorRow) throw new NotFoundException('Patient not found');
+        if (survivorRow.mergedIntoId) {
+          throw new ConflictException(
+            'Target patient has itself been merged elsewhere',
+          );
+        }
+        if (loserRow.mergedIntoId) {
+          throw new ConflictException(
+            'Source patient has already been merged elsewhere',
+          );
+        }
+
+        const updatedRow = await tx.patient.update({
+          where: { id: loserRow.id },
+          data: { mergedIntoId: survivorRow.id },
+        });
+        return { loser: loserRow, survivor: survivorRow, updated: updatedRow };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
 
     await this.auditLog.record({
       actorType: admin.type === 'STAFF_USER' ? 'STAFF_USER' : 'SYSTEM',
@@ -174,14 +252,24 @@ export class PatientsService {
     );
   }
 
-  /** Follows the mergedIntoId chain to the live record — every read path must go through this. */
+  /** Follows the mergedIntoId chain to the live record — every read path
+   *  must go through this. The visited-id guard is defense-in-depth: merge()
+   *  is written to make a cycle impossible, but this stops an infinite loop
+   *  cold rather than trusting that invariant everywhere it's read. */
   async resolveLive(patient: Patient): Promise<Patient> {
     let current = patient;
+    const visited = new Set<string>([current.id]);
     while (current.mergedIntoId) {
+      if (visited.has(current.mergedIntoId)) {
+        throw new ConflictException(
+          `Patient merge chain cycle detected at ${current.id}`,
+        );
+      }
       const next = await this.prisma.patient.findUnique({
         where: { id: current.mergedIntoId },
       });
       if (!next) break;
+      visited.add(next.id);
       current = next;
     }
     return current;
@@ -235,4 +323,16 @@ export class PatientsService {
     ]);
     return { ...this.toMaskedView(patient), nationalId, phone };
   }
+}
+
+function isUniqueConstraintViolation(err: unknown, field: string): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    err.code === 'P2002' &&
+    Boolean(
+      (err.meta?.target as string[] | string | undefined)
+        ?.toString()
+        .includes(field),
+    )
+  );
 }

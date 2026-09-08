@@ -41,6 +41,7 @@ export class AuthController {
   // Not @Public() — the caller must present a valid ServiceCredential
   // (Basic auth), which ActorAuthGuard + OrgStatusGuard resolve and check
   // before this handler ever runs.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('token-exchange')
   tokenExchange(@Body() dto: TokenExchangeDto, @CurrentActor() actor: Actor) {
     return this.authService.tokenExchange(dto, actor);
