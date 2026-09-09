@@ -57,11 +57,13 @@ jobs:
             echo "node_env=production" >> $GITHUB_OUTPUT
             echo "db_secret=DATABASE_URL_PROD:latest" >> $GITHUB_OUTPUT
             echo "min_instances=0" >> $GITHUB_OUTPUT
+            echo "identity_docs_bucket=${{ env.PROJECT_ID }}-identity-docs-prod" >> $GITHUB_OUTPUT
           else
             echo "service=patient-registry-api-staging" >> $GITHUB_OUTPUT
             echo "node_env=staging" >> $GITHUB_OUTPUT
             echo "db_secret=DATABASE_URL_STAGING:latest" >> $GITHUB_OUTPUT
             echo "min_instances=0" >> $GITHUB_OUTPUT
+            echo "identity_docs_bucket=${{ env.PROJECT_ID }}-identity-docs-staging" >> $GITHUB_OUTPUT
           fi
 
       - name: Audit npm dependencies
@@ -119,6 +121,7 @@ jobs:
             KMS_KEY_RING=${{ env.KMS_KEY_RING }}
             KMS_KEY_NAME=${{ env.KMS_KEY_NAME }}
             CORS_ORIGIN=http://localhost:5173|http://localhost:5183|https://patient-registry-frontend-dev-c6i2jks5ca-ww.a.run.app
+            IDENTITY_DOCS_BUCKET=${{ steps.env.outputs.identity_docs_bucket }}
           secrets: |
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
             REGISTRY_JWT_SECRET=REGISTRY_JWT_SECRET:latest

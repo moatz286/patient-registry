@@ -314,7 +314,17 @@ Enforced structurally, not just by convention: national ID and phone are only ev
 
 Registration at a facility is trust-on-first-use for national ID: the first account created against a given national ID is treated as its owner, with nothing to cross-check against on a brand-new record. `verify-phone` closes the gap for every registration *after* the first: a facility about to create an account for a national ID that already has a record here can ask "does this candidate phone match the phone-of-record," and gets back `MATCH` / `MISMATCH` / `UNKNOWN` — never the phone itself, matching `GET /patients/lookup`'s masked view. `MISMATCH` is a real signal a facility should act on (e.g. Sudarad blocks account creation on it); `UNKNOWN` (no record yet, or a phone this registry never itself verified via `/otp/verify`) is not a denial — there is nothing trustworthy to compare against yet, so a facility falls back to its own trust-on-first-use for that case. Gated by its own scope (`PATIENT_PHONE_VERIFY`), separate from `PATIENT_LOOKUP`, since it answers a fundamentally different question (a boolean comparison, not "does this national ID exist") and a caller shouldn't get one capability by asking for the other.
 
-### 6.7 UTC everywhere
+### 6.7 Document-based identity verification (`IdentityDocument`, `/identity-documents`)
+
+A stronger identity signal than either `phoneVerifiedAt` (proves phone possession) or the phone-of-record check in §6.6 (only ever narrows, never closes, the first-registration trust-on-first-use gap): a facility uploads an image/PDF of the patient's own identity document (`POST /patients/:id/identity-documents`, `STAFF_USER` only), and a registry admin reviews it (`POST /identity-documents/:id/approve|reject`, `@RegistryAdminOnly`). Approval is the only application path that sets `Patient.identityVerifiedAt` — never automatic, always a deliberate human review action.
+
+- **The file itself never touches the database.** `IdentityDocument.storagePath` is an internal Cloud Storage object key; the bytes live in a private, uniform-bucket-level-access bucket (`main.tf`'s `google_storage_bucket.identity_documents_staging`/`_prod`, one per environment like the database — a staging test upload must never land in the same bucket as a real patient's document) with no public/`allUsers` binding at all.
+- **Read access is a signed URL minted on demand** (`GET /identity-documents/:id/review-url`, 10-minute expiry) for one review action — never a permanent link, never embedded in a list response ahead of time.
+- **A facility sees only its own uploads** for a patient (`listForPatient` scopes by `uploadedByOrgId` unless the caller is a registry admin) — this is a document a facility submitted on the patient's behalf, not something every participating facility should be able to browse.
+- **Uploader/reviewer are plain id strings** (`uploadedByOrgId`/`uploadedByActorId`/`reviewedByStaffUserId`), not Prisma relations — same convention as `AccessAuditLog.actorId`, since this table's rows outlive any single actor and shouldn't carry a hard FK into `StaffUser`/`Organization`.
+- **Out of scope for this pass, deliberately:** this does not yet change how `identityVerifiedAt` is *used* elsewhere (e.g. gating `FULL_RECORD` consent, or overriding a `PATIENT_PHONE_VERIFY` `MISMATCH`) — it only adds the capability and the data. Wiring it into existing policy decisions is a separate, follow-up product call.
+
+### 6.8 UTC everywhere
 
 All timestamps — `createdAt`, `grantedAt`, `occurredAt`, JWT `iat`/`exp` — are stored and compared in UTC.
 

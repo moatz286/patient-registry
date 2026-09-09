@@ -9,4 +9,7 @@ export default () => ({
     keyRing: process.env.KMS_KEY_RING,
     keyName: process.env.KMS_KEY_NAME,
   },
+  identityDocs: {
+    bucketName: process.env.IDENTITY_DOCS_BUCKET,
+  },
 });

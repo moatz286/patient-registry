@@ -178,6 +178,59 @@ resource "google_kms_crypto_key_iam_member" "cloud_run_kms_access" {
   member        = "serviceAccount:${google_service_account.cloud_run_sa.email}"
 }
 
+# ==================== IDENTITY DOCUMENT STORAGE ====================
+# Uploaded identity documents (e.g. a national ID card photo) — private,
+# never publicly readable; the app only ever hands out short-lived signed
+# URLs. Split staging/prod like the database, so a staging test upload can
+# never land in the same bucket as a real patient's document.
+
+resource "google_storage_bucket" "identity_documents_staging" {
+  name                        = "${var.project_id}-identity-docs-staging"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  force_destroy               = false
+
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    condition {
+      age = 365
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+resource "google_storage_bucket" "identity_documents_prod" {
+  name                        = "${var.project_id}-identity-docs-prod"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  force_destroy               = false
+
+  versioning {
+    enabled = true
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_storage_bucket_iam_member" "cloud_run_identity_docs_staging" {
+  bucket = google_storage_bucket.identity_documents_staging.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_storage_bucket_iam_member" "cloud_run_identity_docs_prod" {
+  bucket = google_storage_bucket.identity_documents_prod.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
 resource "google_project_iam_member" "github_actions_permissions" {
   for_each = toset([
     "roles/run.admin",
@@ -207,7 +260,13 @@ resource "google_iam_workload_identity_pool_provider" "github_provider" {
     "attribute.repository" = "assertion.repository"
   }
 
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+  # Widened beyond var.github_repository (originally just this repo) to also
+  # admit patient-registry-frontend's own deploy workflow, which reuses this
+  # same github-actions-sa. Declared here to match the live state applied
+  # imperatively via `gcloud iam workload-identity-pools providers
+  # update-oidc` — leaving this out of sync would make the next
+  # `terraform apply` silently revert it and break that repo's CI.
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" || assertion.repository == \"moatz286/patient-registry-frontend\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

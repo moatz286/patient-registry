@@ -1,0 +1,208 @@
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { IdentityDocumentStatus, IdentityDocumentType } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { AuditLogService } from '../audit/audit-log.service';
+import { DocumentStorageService } from '../common/storage/document-storage.service';
+import { Actor } from '../common/actor/actor.types';
+
+@Injectable()
+export class IdentityDocumentsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLog: AuditLogService,
+    private readonly storage: DocumentStorageService,
+  ) {}
+
+  async upload(
+    patientId: string,
+    documentType: IdentityDocumentType,
+    file: { buffer: Buffer; mimetype: string; originalname: string },
+    actor: Actor,
+  ) {
+    if (actor.type !== 'STAFF_USER') {
+      throw new ForbiddenException('Not permitted');
+    }
+    await this.requirePatient(patientId);
+
+    const ext = file.originalname.split('.').pop()?.toLowerCase() || 'bin';
+    const objectPath = `identity-documents/${patientId}/${randomUUID()}.${ext}`;
+    await this.storage.upload(objectPath, file.buffer, file.mimetype);
+
+    const document = await this.prisma.identityDocument.create({
+      data: {
+        patientId,
+        documentType,
+        storagePath: objectPath,
+        uploadedByOrgId: actor.organizationId,
+        uploadedByActorId: actor.staffUserId,
+      },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.staffUserId,
+      organizationId: actor.organizationId,
+      action: 'IDENTITY_DOCUMENT_UPLOADED',
+      outcome: 'ALLOW',
+      targetPatientId: patientId,
+      metadata: { documentId: document.id, documentType },
+    });
+
+    return this.toSummary(document);
+  }
+
+  async listForPatient(patientId: string, actor: Actor) {
+    if (actor.type !== 'STAFF_USER') {
+      throw new ForbiddenException('Not permitted');
+    }
+    await this.requirePatient(patientId);
+
+    const documents = await this.prisma.identityDocument.findMany({
+      where: actor.isRegistryAdmin
+        ? { patientId }
+        : { patientId, uploadedByOrgId: actor.organizationId },
+      orderBy: { createdAt: 'desc' },
+    });
+    return documents.map((d) => this.toSummary(d));
+  }
+
+  async listPending(actor: Actor) {
+    this.requireRegistryAdmin(actor);
+    const documents = await this.prisma.identityDocument.findMany({
+      where: { status: IdentityDocumentStatus.PENDING },
+      orderBy: { createdAt: 'asc' },
+    });
+    return documents.map((d) => this.toSummary(d));
+  }
+
+  async getReviewUrl(documentId: string, actor: Actor) {
+    this.requireRegistryAdmin(actor);
+    const document = await this.requireDocument(documentId);
+    const url = await this.storage.getSignedReadUrl(document.storagePath);
+    return { url };
+  }
+
+  // Approval is the only application path that sets Patient.identityVerifiedAt
+  // — a stronger identity signal than phoneVerifiedAt (which only proves
+  // phone possession, not that the person is who the document says).
+  async approve(documentId: string, actor: Actor) {
+    this.requireRegistryAdmin(actor);
+    const document = await this.requireDocument(documentId);
+    if (document.status !== IdentityDocumentStatus.PENDING) {
+      throw new ForbiddenException('Document has already been reviewed');
+    }
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.identityDocument.update({
+        where: { id: documentId },
+        data: {
+          status: IdentityDocumentStatus.APPROVED,
+          reviewedByStaffUserId:
+            actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+          reviewedAt: new Date(),
+        },
+      }),
+      this.prisma.patient.update({
+        where: { id: document.patientId },
+        data: { identityVerifiedAt: new Date() },
+      }),
+    ]);
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId:
+        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+      action: 'IDENTITY_DOCUMENT_APPROVED',
+      outcome: 'ALLOW',
+      targetPatientId: document.patientId,
+      metadata: { documentId },
+    });
+
+    return this.toSummary(updated);
+  }
+
+  async reject(documentId: string, reason: string, actor: Actor) {
+    this.requireRegistryAdmin(actor);
+    const document = await this.requireDocument(documentId);
+    if (document.status !== IdentityDocumentStatus.PENDING) {
+      throw new ForbiddenException('Document has already been reviewed');
+    }
+
+    const updated = await this.prisma.identityDocument.update({
+      where: { id: documentId },
+      data: {
+        status: IdentityDocumentStatus.REJECTED,
+        reviewedByStaffUserId:
+          actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+        reviewedAt: new Date(),
+        rejectionReason: reason,
+      },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId:
+        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+      action: 'IDENTITY_DOCUMENT_REJECTED',
+      outcome: 'DENY',
+      targetPatientId: document.patientId,
+      metadata: { documentId, reason },
+    });
+
+    return this.toSummary(updated);
+  }
+
+  private requireRegistryAdmin(actor: Actor) {
+    if (actor.type !== 'STAFF_USER' || !actor.isRegistryAdmin) {
+      throw new ForbiddenException('Registry admin access required');
+    }
+  }
+
+  private async requirePatient(patientId: string) {
+    const patient = await this.prisma.patient.findUnique({
+      where: { id: patientId },
+    });
+    if (!patient) throw new NotFoundException('Patient not found');
+    return patient;
+  }
+
+  private async requireDocument(documentId: string) {
+    const document = await this.prisma.identityDocument.findUnique({
+      where: { id: documentId },
+    });
+    if (!document) throw new NotFoundException('Document not found');
+    return document;
+  }
+
+  // storagePath is an internal object path, never returned — the only read
+  // access is a fresh, short-lived signed URL minted on demand by
+  // getReviewUrl(), never embedded in a list response ahead of time.
+  private toSummary(document: {
+    id: string;
+    patientId: string;
+    documentType: IdentityDocumentType;
+    status: IdentityDocumentStatus;
+    uploadedByOrgId: string;
+    reviewedAt: Date | null;
+    rejectionReason: string | null;
+    createdAt: Date;
+  }) {
+    return {
+      id: document.id,
+      patientId: document.patientId,
+      documentType: document.documentType,
+      status: document.status,
+      uploadedByOrgId: document.uploadedByOrgId,
+      reviewedAt: document.reviewedAt,
+      rejectionReason: document.rejectionReason,
+      createdAt: document.createdAt,
+    };
+  }
+}

@@ -6,6 +6,7 @@ import { PrismaModule } from './modules/prisma/prisma.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { CryptoModule } from './modules/common/crypto/crypto.module';
+import { StorageModule } from './modules/common/storage/storage.module';
 import { OrgStatusModule } from './modules/common/org-status/org-status.module';
 import { LockoutModule } from './modules/common/lockout/lockout.module';
 import { RegistryJwtModule } from './modules/common/jwt/registry-jwt.module';
@@ -16,6 +17,7 @@ import { PatientsModule } from './modules/patients/patients.module';
 import { ConsentModule } from './modules/consent/consent.module';
 import { OtpModule } from './modules/otp/otp.module';
 import { DuplicatesModule } from './modules/duplicates/duplicates.module';
+import { IdentityDocumentsModule } from './modules/identity-documents/identity-documents.module';
 
 @Module({
   imports: [
@@ -24,6 +26,7 @@ import { DuplicatesModule } from './modules/duplicates/duplicates.module';
     PrismaModule,
     AuditModule,
     CryptoModule,
+    StorageModule,
     OrgStatusModule,
     LockoutModule,
     RegistryJwtModule,
@@ -35,6 +38,7 @@ import { DuplicatesModule } from './modules/duplicates/duplicates.module';
     ConsentModule,
     OtpModule,
     DuplicatesModule,
+    IdentityDocumentsModule,
   ],
 })
 export class AppModule {}

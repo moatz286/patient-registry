@@ -86,16 +86,23 @@ model Patient {
   phoneHash           String
   phoneEncrypted      Json
   phoneVerifiedAt     DateTime?
+  // Set once an uploaded IdentityDocument for this patient is APPROVED —
+  // the stronger of the two identity signals this registry can offer (the
+  // other being phoneVerifiedAt via OTP, which only proves phone
+  // possession). Never set automatically; always an explicit registry-
+  // admin review action (see IdentityDocumentsService.review).
+  identityVerifiedAt  DateTime?
   createdAt           DateTime  @default(now())
 
   mergedIntoId String?
   mergedInto   Patient?  @relation("PatientMerge", fields: [mergedIntoId], references: [id])
   mergedFrom   Patient[] @relation("PatientMerge")
 
-  consentGrants ConsentGrant[]
-  otpRequests   OtpRequest[]
-  duplicatesAsA DuplicateCandidate[] @relation("DuplicateA")
-  duplicatesAsB DuplicateCandidate[] @relation("DuplicateB")
+  consentGrants     ConsentGrant[]
+  otpRequests       OtpRequest[]
+  duplicatesAsA     DuplicateCandidate[] @relation("DuplicateA")
+  duplicatesAsB     DuplicateCandidate[] @relation("DuplicateB")
+  identityDocuments IdentityDocument[]
 
   @@index([mergedIntoId])
   @@index([name, dob])
@@ -250,6 +257,45 @@ model OtpRequest {
   createdAt   DateTime   @default(now())
 
   @@index([patientId, purpose])
+}
+
+enum IdentityDocumentType {
+  NATIONAL_ID_FRONT
+  NATIONAL_ID_BACK
+  PASSPORT
+  OTHER
+}
+
+enum IdentityDocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// A patient's own identity document (e.g. a photo of their national ID
+// card), submitted by a facility and reviewed by a registry admin. The
+// file bytes live in Cloud Storage under `storagePath`, never in this
+// table, never in a log — access is only ever through a short-lived
+// signed URL minted at review time (ARCHITECTURE.md §6.7). Uploader/
+// reviewer are plain id strings, not Prisma relations, matching
+// AccessAuditLog's actorId convention — this table outlives any single
+// actor and shouldn't gain a hard FK to StaffUser/Organization.
+model IdentityDocument {
+  id                    String                 @id @default(uuid())
+  patientId             String
+  patient               Patient                @relation(fields: [patientId], references: [id])
+  documentType          IdentityDocumentType
+  storagePath           String
+  status                IdentityDocumentStatus @default(PENDING)
+  uploadedByOrgId       String
+  uploadedByActorId     String?
+  reviewedByStaffUserId String?
+  reviewedAt            DateTime?
+  rejectionReason       String?
+  createdAt             DateTime               @default(now())
+
+  @@index([patientId])
+  @@index([status])
 }
 
 // Independent of @nestjs/throttler's sliding window — a fixed lockout keyed
