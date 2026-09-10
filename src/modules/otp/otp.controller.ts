@@ -13,7 +13,7 @@ export class OtpController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('request')
   request(@Body() dto: RequestOtpDto) {
-    return this.otpService.requestOtp(dto.nationalId);
+    return this.otpService.requestOtp(dto.nationalId, dto.channel, dto.email);
   }
 
   @Public()

@@ -296,6 +296,24 @@ export class PatientsService {
     );
   }
 
+  async decryptEmail(patient: Patient): Promise<string | null> {
+    if (!patient.emailEncrypted) return null;
+    return this.encryption.decrypt(
+      patient.emailEncrypted as unknown as EnvelopeCiphertext,
+    );
+  }
+
+  /** Called only from OtpService.requestOtp when a patient picks the email
+   *  channel and supplies a new address (first time, or updating it) —
+   *  never exposed as its own endpoint. */
+  async setEmail(patientId: string, email: string): Promise<void> {
+    const emailEncrypted = await this.encryption.encrypt(email);
+    await this.prisma.patient.update({
+      where: { id: patientId },
+      data: { emailEncrypted },
+    });
+  }
+
   /** Follows the mergedIntoId chain to the live record — every read path
    *  must go through this. The visited-id guard is defense-in-depth: merge()
    *  is written to make a cycle impossible, but this stops an infinite loop

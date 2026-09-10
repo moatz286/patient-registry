@@ -8,7 +8,11 @@ import { LockoutService } from '../common/lockout/lockout.service';
 import { sha256Hex } from '../common/crypto/hash.util';
 import { normalizeNationalId } from '../common/crypto/national-id.util';
 import { PatientsService } from '../patients/patients.service';
-import { OTP_SENDER, OtpSender } from './senders/otp-sender.interface';
+import {
+  OTP_SENDERS,
+  type OtpChannel,
+  type OtpSenders,
+} from './senders/otp-sender.interface';
 import {
   OTP_CODE_LENGTH,
   OTP_EXPIRY_MINUTES,
@@ -26,12 +30,19 @@ export class OtpService {
     private readonly jwtService: JwtService,
     private readonly auditLog: AuditLogService,
     private readonly lockout: LockoutService,
-    @Inject(OTP_SENDER) private readonly otpSender: OtpSender,
+    @Inject(OTP_SENDERS) private readonly otpSenders: OtpSenders,
   ) {}
 
   /** Always resolves the same way regardless of whether the national ID is
-   *  known — this can never be used to enumerate registered patients. */
-  async requestOtp(rawNationalId: string): Promise<{ success: true }> {
+   *  known — this can never be used to enumerate registered patients.
+   *  `email` is only meaningful with channel 'email': required the first
+   *  time (nothing on file yet), optional after that (falls back to
+   *  whatever's already stored). */
+  async requestOtp(
+    rawNationalId: string,
+    channel: OtpChannel = 'whatsapp',
+    email?: string,
+  ): Promise<{ success: true }> {
     const nationalId = normalizeNationalId(rawNationalId);
     const lockoutKey = `otp-request:${sha256Hex(nationalId)}`;
     await this.lockout.assertNotLocked(lockoutKey);
@@ -65,13 +76,28 @@ export class OtpService {
         codeHash,
         maxAttempts: OTP_MAX_ATTEMPTS,
         expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
+        channel,
       },
     });
 
-    // The phone-on-file only — never a phone supplied in the request, which
-    // this endpoint doesn't even accept.
-    const phone = await this.patientsService.decryptPhone(patient);
-    await this.otpSender.send(phone, code).catch(() => undefined);
+    if (channel === 'email') {
+      const existingEmail = await this.patientsService.decryptEmail(patient);
+      const destination = email || existingEmail;
+      if (destination) {
+        if (email && email !== existingEmail) {
+          await this.patientsService.setEmail(patient.id, email);
+        }
+        await this.otpSenders.email
+          .send(destination, code)
+          .catch(() => undefined);
+      }
+      // No destination at all (no email supplied, none on file) — nothing
+      // to send to; still resolves success:true, same as an unknown
+      // national ID above.
+    } else {
+      const phone = await this.patientsService.decryptPhone(patient);
+      await this.otpSenders.whatsapp.send(phone, code).catch(() => undefined);
+    }
 
     await this.auditLog.record({
       actorType: 'PATIENT',

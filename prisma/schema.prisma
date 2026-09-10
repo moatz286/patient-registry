@@ -72,27 +72,32 @@ enum OtpPurpose {
 // See ARCHITECTURE.md §6.1 — decrypting requires a live KMS call, a DB snapshot alone is not enough.
 
 model Patient {
-  id                  String    @id @default(uuid())
-  nationalIdHash      String    @unique
-  nationalIdEncrypted Json
-  idType              IdType
+  id                   String    @id @default(uuid())
+  nationalIdHash       String    @unique
+  nationalIdEncrypted  Json
+  idType               IdType
   guardianRelationship String?
-  name                String
-  dob                 DateTime  @db.Date
-  sex                 Sex
+  name                 String
+  dob                  DateTime  @db.Date
+  sex                  Sex
   // Not unique — a guardian and their dependents can share one phone.
   // OTP login is keyed by nationalIdHash (see OtpRequest.patientId); this
   // hash exists only for admin/support lookup by phone.
-  phoneHash           String
-  phoneEncrypted      Json
-  phoneVerifiedAt     DateTime?
+  phoneHash            String
+  phoneEncrypted       Json
+  phoneVerifiedAt      DateTime?
+  // Optional, set only when a patient chooses email as their OTP delivery
+  // channel (see OtpService.requestOtp) — someone temporarily unreachable
+  // by phone (e.g. outside Sudan). Not searched by, so no hash column:
+  // unlike phone/nationalId this is never a lookup key.
+  emailEncrypted       Json?
   // Set once an uploaded IdentityDocument for this patient is APPROVED —
   // the stronger of the two identity signals this registry can offer (the
   // other being phoneVerifiedAt via OTP, which only proves phone
   // possession). Never set automatically; always an explicit registry-
   // admin review action (see IdentityDocumentsService.review).
-  identityVerifiedAt  DateTime?
-  createdAt           DateTime  @default(now())
+  identityVerifiedAt   DateTime?
+  createdAt            DateTime  @default(now())
 
   mergedIntoId String?
   mergedInto   Patient?  @relation("PatientMerge", fields: [mergedIntoId], references: [id])
@@ -255,6 +260,7 @@ model OtpRequest {
   expiresAt   DateTime
   consumedAt  DateTime?
   createdAt   DateTime   @default(now())
+  channel     String     @default("whatsapp")
 
   @@index([patientId, purpose])
 }

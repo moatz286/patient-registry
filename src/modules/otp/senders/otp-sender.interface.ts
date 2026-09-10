@@ -1,6 +1,11 @@
-export const OTP_SENDER = Symbol('OTP_SENDER');
+export const OTP_SENDERS = Symbol('OTP_SENDERS');
+
+export type OtpChannel = 'whatsapp' | 'email';
 
 export interface OtpSender {
-  /** `phone` is the plaintext, decrypted-just-in-time phone-on-file. Implementations must never log it. */
-  send(phone: string, code: string): Promise<void>;
+  /** `destination` is the plaintext, decrypted-just-in-time phone or email
+   *  on file. Implementations must never log it. */
+  send(destination: string, code: string): Promise<void>;
 }
+
+export type OtpSenders = Record<OtpChannel, OtpSender>;
