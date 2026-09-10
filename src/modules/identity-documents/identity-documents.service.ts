@@ -63,7 +63,12 @@ export class IdentityDocumentsService {
   /** A patient uploading their own document, extracted client-side (OCR
    *  name/dob/sex, and optionally a face-cropped avatar) — never trusted
    *  until a registry admin approves it (see approve() below), which is
-   *  exactly the review gate staff uploads already go through. */
+   *  exactly the review gate staff uploads already go through. Requires a
+   *  genuine PATIENT-actor registry session (national ID + OTP against
+   *  this service directly) — deliberately facility-agnostic, since the
+   *  registry is meant to serve any participating facility's app, not just
+   *  one, and a broker/service-credential path would tie this to whichever
+   *  facility happened to build it first. */
   async uploadSelf(
     patientId: string,
     dto: {
