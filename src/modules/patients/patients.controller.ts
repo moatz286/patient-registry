@@ -59,7 +59,7 @@ export class PatientsController {
     if (actor.type !== 'PATIENT') {
       throw new ForbiddenException('Not permitted');
     }
-    return this.patientsService.getById(actor.patientId, false, actor);
+    return this.patientsService.getSelf(actor.patientId);
   }
 
   // Facility staff/services only — a PATIENT actor has their own GET

@@ -97,6 +97,11 @@ model Patient {
   // possession). Never set automatically; always an explicit registry-
   // admin review action (see IdentityDocumentsService.review).
   identityVerifiedAt   DateTime?
+  // Set alongside identityVerifiedAt when an approved self-uploaded
+  // IdentityDocument included a proposed face-crop — internal object path,
+  // never returned directly (see IdentityDocumentsController's avatar-url
+  // endpoint, mirroring the existing document review-url pattern).
+  avatarStoragePath    String?
   createdAt            DateTime  @default(now())
 
   mergedIntoId String?
@@ -287,18 +292,28 @@ enum IdentityDocumentStatus {
 // AccessAuditLog's actorId convention — this table outlives any single
 // actor and shouldn't gain a hard FK to StaffUser/Organization.
 model IdentityDocument {
-  id                    String                 @id @default(uuid())
-  patientId             String
-  patient               Patient                @relation(fields: [patientId], references: [id])
-  documentType          IdentityDocumentType
-  storagePath           String
-  status                IdentityDocumentStatus @default(PENDING)
-  uploadedByOrgId       String
-  uploadedByActorId     String?
-  reviewedByStaffUserId String?
-  reviewedAt            DateTime?
-  rejectionReason       String?
-  createdAt             DateTime               @default(now())
+  id                        String                 @id @default(uuid())
+  patientId                 String
+  patient                   Patient                @relation(fields: [patientId], references: [id])
+  documentType              IdentityDocumentType
+  storagePath               String
+  status                    IdentityDocumentStatus @default(PENDING)
+  // Null for a patient self-upload (no organization involved) — see
+  // IdentityDocumentsService.uploadSelf. Always set for a staff upload.
+  uploadedByOrgId           String?
+  uploadedByActorId         String?
+  reviewedByStaffUserId     String?
+  reviewedAt                DateTime?
+  rejectionReason           String?
+  createdAt                 DateTime               @default(now())
+  // Patient-proposed values from a self-upload's client-side OCR/face-crop
+  // (see uploadSelf) — never trusted on their own, only applied to the
+  // Patient record by IdentityDocumentsService.approve once a registry
+  // admin has reviewed the source document against them.
+  proposedName              String?
+  proposedDob               DateTime?              @db.Date
+  proposedSex               Sex?
+  proposedAvatarStoragePath String?
 
   @@index([patientId])
   @@index([status])

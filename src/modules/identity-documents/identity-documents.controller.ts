@@ -2,16 +2,23 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Post,
   Query,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  FileFieldsInterceptor,
+  FileInterceptor,
+} from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { IdentityDocumentsService } from './identity-documents.service';
 import { UploadIdentityDocumentDto } from './dto/upload-identity-document.dto';
+import { UploadSelfIdentityDocumentDto } from './dto/upload-self-identity-document.dto';
 import { RejectIdentityDocumentDto } from './dto/reject-identity-document.dto';
 import { ListIdentityDocumentsQueryDto } from './dto/list-identity-documents-query.dto';
 import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
@@ -44,6 +51,51 @@ function imageOrPdfFilter(
 @Controller('patients')
 export class PatientIdentityDocumentsController {
   constructor(private readonly documents: IdentityDocumentsService) {}
+
+  // Declared before the `:id/...` routes below so `me` is never captured as
+  // a patient id — Nest/Express match routes in registration order.
+  @RequireActorType('PATIENT')
+  @Throttle({ default: { limit: 5, ttl: 3_600_000 } })
+  @Post('me/identity-documents')
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'file', maxCount: 1 },
+        { name: 'avatarFile', maxCount: 1 },
+      ],
+      { limits: { fileSize: MAX_UPLOAD_BYTES }, fileFilter: imageOrPdfFilter },
+    ),
+  )
+  uploadSelf(
+    @UploadedFiles()
+    files: { file?: Express.Multer.File[]; avatarFile?: Express.Multer.File[] },
+    @Body() dto: UploadSelfIdentityDocumentDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    if (actor.type !== 'PATIENT') throw new ForbiddenException('Not permitted');
+    const file = files.file?.[0];
+    if (!file) throw new BadRequestException('No file uploaded');
+    return this.documents.uploadSelf(
+      actor.patientId,
+      dto,
+      file,
+      files.avatarFile?.[0],
+    );
+  }
+
+  @RequireActorType('PATIENT')
+  @Get('me/identity-documents')
+  listMine(@CurrentActor() actor: Actor) {
+    if (actor.type !== 'PATIENT') throw new ForbiddenException('Not permitted');
+    return this.documents.listForPatient(actor.patientId, actor);
+  }
+
+  @RequireActorType('PATIENT')
+  @Get('me/avatar-url')
+  getMyAvatarUrl(@CurrentActor() actor: Actor) {
+    if (actor.type !== 'PATIENT') throw new ForbiddenException('Not permitted');
+    return this.documents.getSelfAvatarUrl(actor.patientId);
+  }
 
   @RequireActorType('STAFF_USER')
   @Post(':id/identity-documents')

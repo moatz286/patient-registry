@@ -4,7 +4,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { IdentityDocumentStatus, IdentityDocumentType } from '@prisma/client';
+import {
+  IdentityDocumentStatus,
+  IdentityDocumentType,
+  Sex,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { DocumentStorageService } from '../common/storage/document-storage.service';
@@ -56,19 +60,96 @@ export class IdentityDocumentsService {
     return this.toSummary(document);
   }
 
+  /** A patient uploading their own document, extracted client-side (OCR
+   *  name/dob/sex, and optionally a face-cropped avatar) — never trusted
+   *  until a registry admin approves it (see approve() below), which is
+   *  exactly the review gate staff uploads already go through. */
+  async uploadSelf(
+    patientId: string,
+    dto: {
+      documentType: IdentityDocumentType;
+      proposedName?: string;
+      proposedDob?: string;
+      proposedSex?: Sex;
+    },
+    file: { buffer: Buffer; mimetype: string; originalname: string },
+    avatarFile?: { buffer: Buffer; mimetype: string },
+  ) {
+    await this.requirePatient(patientId);
+
+    const ext = file.originalname.split('.').pop()?.toLowerCase() || 'bin';
+    const objectPath = `identity-documents/${patientId}/${randomUUID()}.${ext}`;
+    await this.storage.upload(objectPath, file.buffer, file.mimetype);
+
+    let proposedAvatarStoragePath: string | undefined;
+    if (avatarFile) {
+      proposedAvatarStoragePath = `identity-documents/${patientId}/avatar-${randomUUID()}.jpg`;
+      await this.storage.upload(
+        proposedAvatarStoragePath,
+        avatarFile.buffer,
+        avatarFile.mimetype,
+      );
+    }
+
+    const document = await this.prisma.identityDocument.create({
+      data: {
+        patientId,
+        documentType: dto.documentType,
+        storagePath: objectPath,
+        uploadedByActorId: patientId,
+        proposedName: dto.proposedName,
+        proposedDob: dto.proposedDob ? new Date(dto.proposedDob) : undefined,
+        proposedSex: dto.proposedSex,
+        proposedAvatarStoragePath,
+      },
+    });
+
+    await this.auditLog.record({
+      actorType: 'PATIENT',
+      actorId: patientId,
+      action: 'IDENTITY_DOCUMENT_UPLOADED',
+      outcome: 'ALLOW',
+      targetPatientId: patientId,
+      metadata: {
+        documentId: document.id,
+        documentType: dto.documentType,
+        selfUpload: true,
+      },
+    });
+
+    return this.toSummary(document);
+  }
+
   async listForPatient(patientId: string, actor: Actor) {
-    if (actor.type !== 'STAFF_USER') {
+    const isSelf = actor.type === 'PATIENT' && actor.patientId === patientId;
+    if (actor.type !== 'STAFF_USER' && !isSelf) {
       throw new ForbiddenException('Not permitted');
     }
     await this.requirePatient(patientId);
 
     const documents = await this.prisma.identityDocument.findMany({
-      where: actor.isRegistryAdmin
-        ? { patientId }
-        : { patientId, uploadedByOrgId: actor.organizationId },
+      where:
+        actor.type === 'STAFF_USER'
+          ? actor.isRegistryAdmin
+            ? { patientId }
+            : { patientId, uploadedByOrgId: actor.organizationId }
+          : { patientId },
       orderBy: { createdAt: 'desc' },
     });
     return documents.map((d) => this.toSummary(d));
+  }
+
+  /** A patient's own uploaded avatar, if a self-uploaded document proposing
+   *  one has since been approved — the same short-lived-signed-URL pattern
+   *  as getReviewUrl(), just self-service instead of admin-gated. */
+  async getSelfAvatarUrl(patientId: string): Promise<{ url: string | null }> {
+    const patient = await this.requirePatient(patientId);
+    if (!patient.avatarStoragePath) return { url: null };
+    const url = await this.storage.getSignedReadUrl(
+      patient.avatarStoragePath,
+      60,
+    );
+    return { url };
   }
 
   async listPending(actor: Actor) {
@@ -97,6 +178,9 @@ export class IdentityDocumentsService {
       throw new ForbiddenException('Document has already been reviewed');
     }
 
+    // A self-uploaded document's proposed name/dob/sex/avatar are only ever
+    // applied to the Patient record here — at the moment a registry admin
+    // approves the source document they were extracted from, never earlier.
     const [updated] = await this.prisma.$transaction([
       this.prisma.identityDocument.update({
         where: { id: documentId },
@@ -109,7 +193,15 @@ export class IdentityDocumentsService {
       }),
       this.prisma.patient.update({
         where: { id: document.patientId },
-        data: { identityVerifiedAt: new Date() },
+        data: {
+          identityVerifiedAt: new Date(),
+          ...(document.proposedName ? { name: document.proposedName } : {}),
+          ...(document.proposedDob ? { dob: document.proposedDob } : {}),
+          ...(document.proposedSex ? { sex: document.proposedSex } : {}),
+          ...(document.proposedAvatarStoragePath
+            ? { avatarStoragePath: document.proposedAvatarStoragePath }
+            : {}),
+        },
       }),
     ]);
 
@@ -189,7 +281,7 @@ export class IdentityDocumentsService {
     patientId: string;
     documentType: IdentityDocumentType;
     status: IdentityDocumentStatus;
-    uploadedByOrgId: string;
+    uploadedByOrgId: string | null;
     reviewedAt: Date | null;
     rejectionReason: string | null;
     createdAt: Date;

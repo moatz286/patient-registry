@@ -385,6 +385,28 @@ export class PatientsService {
     ]);
     return { ...this.toMaskedView(patient), nationalId, phone };
   }
+
+  /** GET /patients/me — a patient reading their own record is a different
+   *  case from every other read path above: no consent gate applies (you
+   *  don't need a facility's permission to see your own data), but they
+   *  should still see their own phone/email/verification status, which the
+   *  masked view (built for a facility with no consent grant) deliberately
+   *  hides. */
+  async getSelf(patientId: string) {
+    const patient = await this.requirePatient(patientId);
+    const live = await this.resolveLive(patient);
+    const [phone, email] = await Promise.all([
+      this.decryptPhone(live),
+      this.decryptEmail(live),
+    ]);
+    return {
+      ...this.toMaskedView(live),
+      phone,
+      email,
+      identityVerifiedAt: live.identityVerifiedAt,
+      hasAvatar: !!live.avatarStoragePath,
+    };
+  }
 }
 
 function isUniqueConstraintViolation(err: unknown, field: string): boolean {
