@@ -30,4 +30,14 @@ export class RequestOtpDto {
   @IsOptional()
   @IsEmail()
   email?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Optional, channel "whatsapp" only — a number to send the code to if different from the phone-of-record. Remembered for later requests once provided.',
+  })
+  @IsOptional()
+  @Matches(/^\d{9,15}$/, {
+    message: 'whatsappNumber must be a 9-15 digit number',
+  })
+  whatsappNumber?: string;
 }

@@ -314,6 +314,27 @@ export class PatientsService {
     });
   }
 
+  async decryptWhatsappNumber(patient: Patient): Promise<string | null> {
+    if (!patient.whatsappNumberEncrypted) return null;
+    return this.encryption.decrypt(
+      patient.whatsappNumberEncrypted as unknown as EnvelopeCiphertext,
+    );
+  }
+
+  /** Called only from OtpService.requestOtp when a patient supplies a
+   *  WhatsApp number different from their phone-of-record. */
+  async setWhatsappNumber(
+    patientId: string,
+    whatsappNumber: string,
+  ): Promise<void> {
+    const whatsappNumberEncrypted =
+      await this.encryption.encrypt(whatsappNumber);
+    await this.prisma.patient.update({
+      where: { id: patientId },
+      data: { whatsappNumberEncrypted },
+    });
+  }
+
   /** Follows the mergedIntoId chain to the live record — every read path
    *  must go through this. The visited-id guard is defense-in-depth: merge()
    *  is written to make a cycle impossible, but this stops an infinite loop

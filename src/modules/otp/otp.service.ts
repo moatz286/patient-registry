@@ -42,6 +42,7 @@ export class OtpService {
     rawNationalId: string,
     channel: OtpChannel = 'whatsapp',
     email?: string,
+    whatsappNumber?: string,
   ): Promise<{ success: true }> {
     const nationalId = normalizeNationalId(rawNationalId);
     const lockoutKey = `otp-request:${sha256Hex(nationalId)}`;
@@ -95,8 +96,19 @@ export class OtpService {
       // to send to; still resolves success:true, same as an unknown
       // national ID above.
     } else {
+      const existingWhatsappNumber =
+        await this.patientsService.decryptWhatsappNumber(patient);
       const phone = await this.patientsService.decryptPhone(patient);
-      await this.otpSenders.whatsapp.send(phone, code).catch(() => undefined);
+      const destination = whatsappNumber || existingWhatsappNumber || phone;
+      if (whatsappNumber && whatsappNumber !== existingWhatsappNumber) {
+        await this.patientsService.setWhatsappNumber(
+          patient.id,
+          whatsappNumber,
+        );
+      }
+      await this.otpSenders.whatsapp
+        .send(destination, code)
+        .catch(() => undefined);
     }
 
     await this.auditLog.record({
