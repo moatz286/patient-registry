@@ -1,13 +1,22 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { LockoutService } from '../common/lockout/lockout.service';
+import { EnvelopeEncryptionService } from '../common/crypto/envelope-encryption.service';
+import { EnvelopeCiphertext } from '../common/crypto/encryption.types';
 import { sha256Hex } from '../common/crypto/hash.util';
 import { normalizeNationalId } from '../common/crypto/national-id.util';
 import { PatientsService } from '../patients/patients.service';
+import { CreatePatientDto } from '../patients/dto/create-patient.dto';
+import { RequestRegistrationOtpDto } from './dto/request-registration-otp.dto';
 import {
   OTP_SENDERS,
   type OtpChannel,
@@ -30,6 +39,7 @@ export class OtpService {
     private readonly jwtService: JwtService,
     private readonly auditLog: AuditLogService,
     private readonly lockout: LockoutService,
+    private readonly encryption: EnvelopeEncryptionService,
     @Inject(OTP_SENDERS) private readonly otpSenders: OtpSenders,
   ) {}
 
@@ -182,6 +192,155 @@ export class OtpService {
       });
     }
     await this.lockout.reset(lockoutKey);
+
+    const accessToken = await this.jwtService.signAsync(
+      { sub: patient.id, actorType: 'PATIENT' },
+      { expiresIn: PATIENT_SESSION_TTL },
+    );
+
+    await this.auditLog.record({
+      actorType: 'PATIENT',
+      actorId: patient.id,
+      action: 'OTP_VERIFY',
+      outcome: 'ALLOW',
+      targetPatientId: patient.id,
+    });
+
+    return {
+      accessToken,
+      expiresIn: PATIENT_SESSION_TTL,
+      patientId: patient.id,
+    };
+  }
+
+  /** Requests an OTP for a patient who isn't registered yet. Unlike
+   *  requestOtp above, this rejects outright if the national ID already
+   *  exists (see RequestRegistrationOtpDto) — that's an accepted signup-form
+   *  UX here, not an enumeration concern the way the login OTP is. The full
+   *  registration payload is encrypted and held against the code until
+   *  verifyRegistrationOtp proves phone ownership. */
+  async requestRegistrationOtp(
+    dto: RequestRegistrationOtpDto,
+  ): Promise<{ success: true }> {
+    const nationalId = normalizeNationalId(dto.nationalId);
+    const nationalIdHash = sha256Hex(nationalId);
+    const lockoutKey = `registration-otp-request:${nationalIdHash}`;
+    await this.lockout.assertNotLocked(lockoutKey);
+
+    const existing =
+      await this.patientsService.findLiveByNationalId(nationalId);
+    if (existing) {
+      throw new ConflictException({
+        message: 'Already registered — please log in instead',
+      });
+    }
+
+    const recent = await this.prisma.patientRegistrationOtp.findFirst({
+      where: { nationalIdHash },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (
+      recent &&
+      Date.now() - recent.createdAt.getTime() <
+        OTP_REQUEST_COOLDOWN_SECONDS * 1000
+    ) {
+      throw new BadRequestException(
+        'Please wait before requesting another code',
+      );
+    }
+
+    const code = randomInt(0, 10 ** OTP_CODE_LENGTH)
+      .toString()
+      .padStart(OTP_CODE_LENGTH, '0');
+    const codeHash = await argon2.hash(code);
+    const channel: OtpChannel = dto.channel ?? 'whatsapp';
+
+    const pendingDetailsEncrypted = await this.encryption.encrypt(
+      JSON.stringify({
+        nationalId: dto.nationalId,
+        idType: dto.idType,
+        guardianRelationship: dto.guardianRelationship,
+        name: dto.name,
+        dob: dto.dob,
+        sex: dto.sex,
+        phone: dto.phone,
+      }),
+    );
+
+    await this.prisma.patientRegistrationOtp.create({
+      data: {
+        nationalIdHash,
+        codeHash,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60_000),
+        channel,
+        pendingDetailsEncrypted,
+      },
+    });
+
+    if (channel === 'email') {
+      if (dto.email) {
+        await this.otpSenders.email
+          .send(dto.email, code)
+          .catch(() => undefined);
+      }
+    } else {
+      const destination = dto.whatsappNumber || dto.phone;
+      await this.otpSenders.whatsapp
+        .send(destination, code)
+        .catch(() => undefined);
+    }
+
+    return { success: true };
+  }
+
+  /** Verifies a registration OTP and creates the patient — see
+   *  requestRegistrationOtp and PatientsService.selfRegister. */
+  async verifyRegistrationOtp(rawNationalId: string, code: string) {
+    const nationalId = normalizeNationalId(rawNationalId);
+    const nationalIdHash = sha256Hex(nationalId);
+    const lockoutKey = `registration-otp-verify:${nationalIdHash}`;
+    await this.lockout.assertNotLocked(lockoutKey);
+
+    const otpRequest = await this.prisma.patientRegistrationOtp.findFirst({
+      where: { nationalIdHash, consumedAt: null },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const fail = async () => {
+      await this.lockout.recordFailure(lockoutKey, OTP_LOCKOUT);
+      throw new BadRequestException('Invalid or expired code');
+    };
+
+    if (
+      !otpRequest ||
+      otpRequest.expiresAt < new Date() ||
+      otpRequest.attempts >= otpRequest.maxAttempts
+    ) {
+      return fail();
+    }
+
+    const codeValid = await argon2.verify(otpRequest.codeHash, code);
+    if (!codeValid) {
+      await this.prisma.patientRegistrationOtp.update({
+        where: { id: otpRequest.id },
+        data: { attempts: { increment: 1 } },
+      });
+      return fail();
+    }
+
+    await this.prisma.patientRegistrationOtp.update({
+      where: { id: otpRequest.id },
+      data: { consumedAt: new Date() },
+    });
+    await this.lockout.reset(lockoutKey);
+
+    const pendingJson = await this.encryption.decrypt(
+      otpRequest.pendingDetailsEncrypted as unknown as EnvelopeCiphertext,
+    );
+    const pending = JSON.parse(pendingJson) as CreatePatientDto;
+
+    const patient = await this.patientsService.selfRegister(pending);
 
     const accessToken = await this.jwtService.signAsync(
       { sub: patient.id, actorType: 'PATIENT' },

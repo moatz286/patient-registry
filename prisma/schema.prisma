@@ -274,6 +274,27 @@ model OtpRequest {
   @@index([patientId, purpose])
 }
 
+// A patient self-registering through the app (no Patient row exists yet) —
+// distinct from OtpRequest, which requires an existing patientId. Holds the
+// full registration payload encrypted (real PII: national ID, phone, name,
+// DOB) until the code is verified, at which point PatientsService.selfRegister
+// creates the Patient row with phoneVerifiedAt already set — the code itself
+// is what proves phone ownership, same guarantee OtpRequest gives a login.
+model PatientRegistrationOtp {
+  id                      String    @id @default(uuid())
+  nationalIdHash          String
+  codeHash                String
+  attempts                Int       @default(0)
+  maxAttempts             Int       @default(5)
+  expiresAt               DateTime
+  consumedAt              DateTime?
+  channel                 String    @default("whatsapp")
+  pendingDetailsEncrypted Json
+  createdAt               DateTime  @default(now())
+
+  @@index([nationalIdHash])
+}
+
 enum IdentityDocumentType {
   NATIONAL_ID_FRONT
   NATIONAL_ID_BACK

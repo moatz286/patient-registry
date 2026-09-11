@@ -96,6 +96,65 @@ export class PatientsService {
     return this.toMaskedView(patient);
   }
 
+  /** Creates a patient from the app's own self-registration flow — called
+   *  only after PatientRegistrationOtp verification has already proven
+   *  ownership of `dto.phone`, so phoneVerifiedAt is set immediately
+   *  (unlike register(), used by facility staff who haven't proven that).
+   *  No Actor: there's no staff/service-credential caller here, and the
+   *  patient obviously can't audit-log against a patientId that doesn't
+   *  exist until this call returns it — logged with the new patient's own
+   *  id once created. */
+  async selfRegister(dto: CreatePatientDto): Promise<Patient> {
+    const nationalId = normalizeNationalId(dto.nationalId);
+    const nationalIdHash = sha256Hex(nationalId);
+
+    const [nationalIdEncrypted, phoneEncrypted] = await Promise.all([
+      this.encryption.encrypt(nationalId),
+      this.encryption.encrypt(dto.phone),
+    ]);
+
+    let patient: Patient;
+    try {
+      patient = await this.prisma.patient.create({
+        data: {
+          nationalIdHash,
+          nationalIdEncrypted,
+          idType: dto.idType,
+          guardianRelationship: dto.guardianRelationship,
+          name: dto.name,
+          dob: new Date(dto.dob),
+          sex: dto.sex,
+          phoneHash: sha256Hex(dto.phone),
+          phoneEncrypted,
+          phoneVerifiedAt: new Date(),
+        },
+      });
+    } catch (err) {
+      // Same race as register() — the OTP request already checked no patient
+      // existed, but a facility could have registered this national ID in
+      // the meantime, between that check and this verify.
+      if (isUniqueConstraintViolation(err, 'nationalIdHash')) {
+        throw new ConflictException({
+          message:
+            'This national ID was registered elsewhere in the meantime — please log in instead',
+        });
+      }
+      throw err;
+    }
+
+    await this.flagFuzzyDuplicates(patient);
+
+    await this.auditLog.record({
+      actorType: 'PATIENT',
+      actorId: patient.id,
+      action: 'PATIENT_REGISTERED',
+      outcome: 'ALLOW',
+      targetPatientId: patient.id,
+    });
+
+    return patient;
+  }
+
   async lookupByNationalId(rawNationalId: string, actor: Actor) {
     const nationalIdHash = sha256Hex(normalizeNationalId(rawNationalId));
     const patient = await this.prisma.patient.findUnique({
