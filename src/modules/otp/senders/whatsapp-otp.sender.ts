@@ -26,9 +26,10 @@ export class WhatsappOtpSender implements OtpSender {
 
   async send(phone: string, code: string): Promise<void> {
     if (!this.configured) {
-      this.logger.warn(
-        'WhatsApp not configured — OTP not delivered (see WHATSAPP_* env vars)',
-      );
+      // TEMPORARY DEBUG LOGGING — remove before merging. Only here to let a
+      // developer retrieve a real code while WHATSAPP_*/SMTP_* creds are
+      // still unset on staging; must never ship logging a real OTP code.
+      this.logger.warn(`[TEMP DEBUG] WhatsApp not configured — code for ${phone}: ${code}`);
       return;
     }
     try {
