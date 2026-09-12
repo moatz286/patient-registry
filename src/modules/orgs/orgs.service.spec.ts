@@ -121,3 +121,117 @@ describe('OrgsService.updateStaffRoles / listStaff', () => {
     ).rejects.toThrow(NotFoundException);
   });
 });
+
+describe('OrgsService.updateCredentialScope', () => {
+  const admin: Actor = {
+    type: 'STAFF_USER',
+    staffUserId: 'admin-1',
+    organizationId: 'org-1',
+    roles: ['ADMIN'],
+    isRegistryAdmin: false,
+  };
+  const otherOrgAdmin: Actor = { ...admin, organizationId: 'org-2' };
+  const credential = {
+    id: 'cred-1',
+    organizationId: 'org-1',
+    clientId: 'client-1',
+    scope: ['PATIENT_LOOKUP'],
+    revokedAt: null as Date | null,
+  };
+
+  const buildService = (
+    overrides: { credential?: typeof credential | null } = {},
+  ) => {
+    const prisma = {
+      serviceCredential: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.credential === undefined
+              ? credential
+              : overrides.credential,
+          ),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: { data: { scope: string[] } }) => ({
+            id: 'cred-1',
+            clientId: 'client-1',
+            scope: data.scope,
+          })),
+      },
+    };
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const service = new OrgsService(prisma as any, auditLog as any);
+    return { service, prisma, auditLog };
+  };
+
+  it('adds a new scope to an existing credential without touching its secret', async () => {
+    const { service, prisma, auditLog } = buildService();
+    const result = await service.updateCredentialScope(
+      'org-1',
+      'cred-1',
+      { scope: ['PATIENT_LOOKUP', 'PATIENT_PHONE_VERIFY'] },
+      admin,
+    );
+    expect(result.scope).toEqual(['PATIENT_LOOKUP', 'PATIENT_PHONE_VERIFY']);
+    expect(prisma.serviceCredential.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cred-1' },
+        data: { scope: ['PATIENT_LOOKUP', 'PATIENT_PHONE_VERIFY'] },
+      }),
+    );
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'CREDENTIAL_SCOPE_UPDATED' }),
+    );
+  });
+
+  it('rejects an unrecognized scope value', async () => {
+    const { service } = buildService();
+    await expect(
+      service.updateCredentialScope(
+        'org-1',
+        'cred-1',
+        { scope: ['NOT_A_REAL_SCOPE'] } as any,
+        admin,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects updating a revoked credential', async () => {
+    const { service } = buildService({
+      credential: { ...credential, revokedAt: new Date() },
+    });
+    await expect(
+      service.updateCredentialScope(
+        'org-1',
+        'cred-1',
+        { scope: ['PATIENT_LOOKUP'] },
+        admin,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('404s when the credential does not belong to this organization', async () => {
+    const { service } = buildService({ credential: null });
+    await expect(
+      service.updateCredentialScope(
+        'org-1',
+        'cred-1',
+        { scope: ['PATIENT_LOOKUP'] },
+        admin,
+      ),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects a caller acting outside their own organization', async () => {
+    const { service } = buildService();
+    await expect(
+      service.updateCredentialScope(
+        'org-1',
+        'cred-1',
+        { scope: ['PATIENT_LOOKUP'] },
+        otherOrgAdmin,
+      ),
+    ).rejects.toThrow();
+  });
+});

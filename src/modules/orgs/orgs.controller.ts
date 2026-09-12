@@ -13,6 +13,7 @@ import { OrgsService } from './orgs.service';
 import { SignupOrgDto } from './dto/signup-org.dto';
 import { StatusReasonDto } from './dto/status-reason.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
+import { UpdateCredentialScopeDto } from './dto/update-credential-scope.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
 import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { ListOrgsQueryDto } from './dto/list-orgs-query.dto';
@@ -90,6 +91,17 @@ export class OrgsController {
     @CurrentActor() actor: Actor,
   ) {
     return this.orgsService.rotateCredential(id, credId, actor);
+  }
+
+  @RequireRoles(ORG_ADMIN_ROLE)
+  @Patch(':id/credentials/:credId/scope')
+  updateCredentialScope(
+    @Param('id') id: string,
+    @Param('credId') credId: string,
+    @Body() dto: UpdateCredentialScopeDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.orgsService.updateCredentialScope(id, credId, dto, actor);
   }
 
   @RequireRoles(ORG_ADMIN_ROLE)

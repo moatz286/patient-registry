@@ -14,9 +14,13 @@ import {
   isValidRoleForOrgType,
   ORG_ADMIN_ROLE,
 } from '../common/policy/org-roles.policy';
-import { MAX_ACTIVE_CREDENTIALS_PER_ORG } from '../common/policy/service-credential-scopes.policy';
+import {
+  MAX_ACTIVE_CREDENTIALS_PER_ORG,
+  SERVICE_CREDENTIAL_SCOPES,
+} from '../common/policy/service-credential-scopes.policy';
 import { SignupOrgDto } from './dto/signup-org.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
+import { UpdateCredentialScopeDto } from './dto/update-credential-scope.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
 import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { Actor } from '../common/actor/actor.types';
@@ -194,6 +198,50 @@ export class OrgsService {
     });
 
     return { id: credential.id, clientId: credential.clientId, clientSecret };
+  }
+
+  // The only in-place edit to an existing ServiceCredential's scope —
+  // createCredential sets it at issuance, rotateCredential only ever
+  // touches the secret. Grants no privilege the org couldn't already
+  // request for a brand-new credential via createCredential, so it's
+  // gated the same way (ORG_ADMIN_ROLE on this org), not RegistryAdminOnly.
+  async updateCredentialScope(
+    orgId: string,
+    credentialId: string,
+    dto: UpdateCredentialScopeDto,
+    actor: Actor,
+  ) {
+    this.requireSameOrg(orgId, actor);
+    const credential = await this.requireCredential(orgId, credentialId);
+    if (credential.revokedAt) {
+      throw new BadRequestException('Cannot update a revoked credential');
+    }
+
+    const invalidScopes = dto.scope.filter(
+      (scope) => !SERVICE_CREDENTIAL_SCOPES.includes(scope),
+    );
+    if (invalidScopes.length > 0) {
+      throw new BadRequestException(
+        `Invalid scope(s): ${invalidScopes.join(', ')}`,
+      );
+    }
+
+    const updated = await this.prisma.serviceCredential.update({
+      where: { id: credentialId },
+      data: { scope: dto.scope },
+      select: { id: true, clientId: true, scope: true },
+    });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: 'CREDENTIAL_SCOPE_UPDATED',
+      outcome: 'ALLOW',
+      metadata: { credentialId, scope: dto.scope },
+    });
+
+    return updated;
   }
 
   async revokeCredential(orgId: string, credentialId: string, actor: Actor) {
