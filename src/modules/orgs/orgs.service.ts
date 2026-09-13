@@ -21,6 +21,7 @@ import {
 import { SignupOrgDto } from './dto/signup-org.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
 import { UpdateCredentialScopeDto } from './dto/update-credential-scope.dto';
+import { CreateOrgStaffDto } from './dto/create-org-staff.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
 import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { Actor } from '../common/actor/actor.types';
@@ -108,6 +109,66 @@ export class OrgsService {
     });
     await this.logStatusChange(admin, orgId, 'ORG_SUSPENDED', reason);
     return updated;
+  }
+
+  // Admin-assisted recovery for an org that has lost its only ORG_ADMIN
+  // login — every other staff-management action (createCredential,
+  // updateStaffRoles) requires already being ORG_ADMIN in that org, so
+  // there is otherwise no way back in. Deliberately not requireSameOrg'd:
+  // the whole point is acting on an org the caller (a registry admin) does
+  // not belong to. Safe to call again later for the same email within the
+  // same org — resets the password rather than erroring, mirroring how
+  // prisma/seed.ts handles the equivalent registry-admin bootstrap case.
+  async createOrgStaff(orgId: string, dto: CreateOrgStaffDto, actor: Actor) {
+    const organization = await this.requireOrg(orgId);
+    const roles = dto.roles ?? [ORG_ADMIN_ROLE];
+    const invalidRoles = roles.filter(
+      (role) => !isValidRoleForOrgType(organization.orgType, role),
+    );
+    if (invalidRoles.length > 0) {
+      throw new BadRequestException(
+        `Invalid role(s) for this organization type: ${invalidRoles.join(', ')}`,
+      );
+    }
+
+    const passwordHash = await argon2.hash(dto.password);
+    const existing = await this.prisma.staffUser.findUnique({
+      where: { email: dto.email },
+    });
+    if (existing && existing.organizationId !== orgId) {
+      throw new ConflictException(
+        'This email belongs to a staff user in a different organization',
+      );
+    }
+
+    const staffUser = existing
+      ? await this.prisma.staffUser.update({
+          where: { id: existing.id },
+          data: { passwordHash, roles, isActive: true },
+          select: { id: true, email: true, roles: true },
+        })
+      : await this.prisma.staffUser.create({
+          data: {
+            organizationId: orgId,
+            email: dto.email,
+            passwordHash,
+            roles,
+          },
+          select: { id: true, email: true, roles: true },
+        });
+
+    await this.auditLog.record({
+      actorType: 'STAFF_USER',
+      actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
+      organizationId: orgId,
+      action: existing
+        ? 'STAFF_PASSWORD_RESET_BY_REGISTRY_ADMIN'
+        : 'STAFF_CREATED_BY_REGISTRY_ADMIN',
+      outcome: 'ALLOW',
+      metadata: { staffId: staffUser.id, email: dto.email, roles },
+    });
+
+    return staffUser;
   }
 
   async createCredential(

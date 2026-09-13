@@ -14,6 +14,7 @@ import { SignupOrgDto } from './dto/signup-org.dto';
 import { StatusReasonDto } from './dto/status-reason.dto';
 import { CreateCredentialDto } from './dto/create-credential.dto';
 import { UpdateCredentialScopeDto } from './dto/update-credential-scope.dto';
+import { CreateOrgStaffDto } from './dto/create-org-staff.dto';
 import { RegisterTokenExchangeKeyDto } from './dto/register-token-exchange-key.dto';
 import { UpdateStaffRolesDto } from './dto/update-staff-roles.dto';
 import { ListOrgsQueryDto } from './dto/list-orgs-query.dto';
@@ -65,6 +66,20 @@ export class OrgsController {
     @CurrentActor() actor: Actor,
   ) {
     return this.orgsService.suspend(id, dto.reason, actor);
+  }
+
+  // Admin-assisted recovery: an org that has lost its only ORG_ADMIN login
+  // has no self-service way back in (createCredential/updateStaffRoles all
+  // require already being ORG_ADMIN). Deliberately RegistryAdminOnly, not
+  // ORG_ADMIN_ROLE-gated like everything else in this controller.
+  @RegistryAdminOnly()
+  @Post(':id/staff')
+  createOrgStaff(
+    @Param('id') id: string,
+    @Body() dto: CreateOrgStaffDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.orgsService.createOrgStaff(id, dto, actor);
   }
 
   @RequireRoles(ORG_ADMIN_ROLE)

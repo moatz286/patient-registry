@@ -122,6 +122,139 @@ describe('OrgsService.updateStaffRoles / listStaff', () => {
   });
 });
 
+describe('OrgsService.createOrgStaff', () => {
+  const registryAdmin: Actor = {
+    type: 'STAFF_USER',
+    staffUserId: 'registry-admin-1',
+    organizationId: 'registry-org',
+    roles: ['ADMIN'],
+    isRegistryAdmin: true,
+  };
+  const org = { id: 'org-1', orgType: 'HOSPITAL' as const };
+
+  const buildService = (
+    overrides: { organization?: typeof org | null; existingStaff?: any } = {},
+  ) => {
+    const prisma = {
+      organization: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.organization === undefined ? org : overrides.organization,
+          ),
+      },
+      staffUser: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.existingStaff === undefined
+              ? null
+              : overrides.existingStaff,
+          ),
+        create: jest
+          .fn()
+          .mockImplementation(
+            ({ data }: { data: { email: string; roles: string[] } }) => ({
+              id: 'new-staff-1',
+              email: data.email,
+              roles: data.roles,
+            }),
+          ),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: { data: { roles: string[] } }) => ({
+            id: 'existing-staff-1',
+            email: 'admin@sudarad.io',
+            roles: data.roles,
+          })),
+      },
+    };
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const service = new OrgsService(prisma as any, auditLog as any);
+    return { service, prisma, auditLog };
+  };
+
+  it('creates a fresh ORG_ADMIN staff user when none exists for this email', async () => {
+    const { service, prisma, auditLog } = buildService();
+    const result = await service.createOrgStaff(
+      'org-1',
+      { email: 'admin@sudarad.io', password: 'a-strong-password-1' },
+      registryAdmin,
+    );
+    expect(result.roles).toEqual(['ADMIN']);
+    expect(prisma.staffUser.create).toHaveBeenCalled();
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'STAFF_CREATED_BY_REGISTRY_ADMIN' }),
+    );
+  });
+
+  it('resets the password of an existing staff user in the same org instead of erroring', async () => {
+    const { service, prisma, auditLog } = buildService({
+      existingStaff: {
+        id: 'existing-staff-1',
+        organizationId: 'org-1',
+        email: 'admin@sudarad.io',
+      },
+    });
+    const result = await service.createOrgStaff(
+      'org-1',
+      { email: 'admin@sudarad.io', password: 'a-strong-password-1' },
+      registryAdmin,
+    );
+    expect(result.id).toBe('existing-staff-1');
+    expect(prisma.staffUser.update).toHaveBeenCalled();
+    expect(prisma.staffUser.create).not.toHaveBeenCalled();
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'STAFF_PASSWORD_RESET_BY_REGISTRY_ADMIN',
+      }),
+    );
+  });
+
+  it('rejects when the email already belongs to a staff user in a different organization', async () => {
+    const { service } = buildService({
+      existingStaff: {
+        id: 'other-staff',
+        organizationId: 'org-2',
+        email: 'admin@sudarad.io',
+      },
+    });
+    await expect(
+      service.createOrgStaff(
+        'org-1',
+        { email: 'admin@sudarad.io', password: 'a-strong-password-1' },
+        registryAdmin,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects a role not on the target org-type allowlist', async () => {
+    const { service } = buildService();
+    await expect(
+      service.createOrgStaff(
+        'org-1',
+        {
+          email: 'admin@sudarad.io',
+          password: 'a-strong-password-1',
+          roles: ['NOT_A_REAL_ROLE'],
+        },
+        registryAdmin,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('404s when the target organization does not exist', async () => {
+    const { service } = buildService({ organization: null });
+    await expect(
+      service.createOrgStaff(
+        'org-1',
+        { email: 'admin@sudarad.io', password: 'a-strong-password-1' },
+        registryAdmin,
+      ),
+    ).rejects.toThrow(NotFoundException);
+  });
+});
+
 describe('OrgsService.updateCredentialScope', () => {
   const admin: Actor = {
     type: 'STAFF_USER',
