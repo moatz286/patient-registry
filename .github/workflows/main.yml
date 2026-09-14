@@ -120,7 +120,7 @@ jobs:
             KMS_LOCATION=${{ env.KMS_LOCATION }}
             KMS_KEY_RING=${{ env.KMS_KEY_RING }}
             KMS_KEY_NAME=${{ env.KMS_KEY_NAME }}
-            CORS_ORIGIN=http://localhost:5173|http://localhost:5183|https://patient-registry-frontend-dev-c6i2jks5ca-ww.a.run.app
+            CORS_ORIGIN=http://localhost:5173,http://localhost:5183,https://patient-registry-frontend-dev-c6i2jks5ca-ww.a.run.app
             IDENTITY_DOCS_BUCKET=${{ steps.env.outputs.identity_docs_bucket }}
           secrets: |
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
