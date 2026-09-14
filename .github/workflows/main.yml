@@ -120,7 +120,6 @@ jobs:
             KMS_LOCATION=${{ env.KMS_LOCATION }}
             KMS_KEY_RING=${{ env.KMS_KEY_RING }}
             KMS_KEY_NAME=${{ env.KMS_KEY_NAME }}
-            CORS_ORIGIN=http://localhost:5173,http://localhost:5183,https://patient-registry-frontend-dev-c6i2jks5ca-ww.a.run.app
             IDENTITY_DOCS_BUCKET=${{ steps.env.outputs.identity_docs_bucket }}
           secrets: |
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
@@ -129,6 +128,19 @@ jobs:
             WHATSAPP_API_URL=WHATSAPP_API_URL:latest
             WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest
             WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest
+
+      # Set outside deploy-cloudrun's own env_vars input — that action's
+      # comma-joining of the YAML block splits on every comma it finds,
+      # including ones inside a value (confirmed: it silently mangled this
+      # multi-origin CORS_ORIGIN into separate bogus, valueless env vars,
+      # truncating the real value to just the first origin). gcloud's own
+      # `^DELIM^` syntax lets us pick a delimiter that isn't in the value,
+      # so the commas inside CORS_ORIGIN stay literal.
+      - name: Set CORS_ORIGIN
+        run: |
+          gcloud run services update ${{ steps.env.outputs.service }} \
+            --region=${{ env.GAR_LOCATION }} \
+            --update-env-vars="^##^CORS_ORIGIN=http://localhost:5173,http://localhost:5183,https://patient-registry-frontend-dev-c6i2jks5ca-ww.a.run.app"
 
       - name: Grant public access
         run: |
