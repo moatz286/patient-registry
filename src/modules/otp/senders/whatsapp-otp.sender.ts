@@ -47,12 +47,6 @@ export class WhatsappOtpSender implements OtpSender {
           },
         }),
       });
-      // TEMPORARY: diagnosing a "200 but never delivered" report — logs the
-      // full response body on any outcome so we can see Meta's actual error
-      // detail (the sender otherwise deliberately never logs response
-      // content). Revert after this test.
-      const bodyText = await res.text();
-      this.logger.warn(`WhatsApp OTP send response (${res.status}): ${bodyText}`);
       if (!res.ok) {
         this.logger.error(`WhatsApp OTP send failed (${res.status})`);
       }
