@@ -126,6 +126,9 @@ jobs:
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
             REGISTRY_JWT_SECRET=REGISTRY_JWT_SECRET:latest
             WHATSAPP_WEBHOOK_VERIFY_TOKEN=WHATSAPP_WEBHOOK_VERIFY_TOKEN:latest
+            WHATSAPP_API_URL=WHATSAPP_API_URL:latest
+            WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest
+            WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest
 
       - name: Grant public access
         run: |
