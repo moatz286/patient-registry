@@ -5,7 +5,10 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: true — needed to verify Meta's X-Hub-Signature-256 header on
+  // the inbound WhatsApp webhook, which is computed over the exact raw
+  // bytes Meta sent, not the re-serialized parsed body.
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   // CORS, handled explicitly rather than via app.enableCors()/the `cors`
   // package — under this stack (NestJS 11 + Express 5), that combination

@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { OtpController } from './otp.controller';
 import { OtpService } from './otp.service';
+import { WhatsappWebhookController } from './webhooks/whatsapp-webhook.controller';
+import { WhatsappWebhookService } from './webhooks/whatsapp-webhook.service';
 import { OTP_SENDERS, type OtpSenders } from './senders/otp-sender.interface';
 import { StubOtpSender } from './senders/stub-otp.sender';
 import { WhatsappOtpSender } from './senders/whatsapp-otp.sender';
@@ -11,9 +13,10 @@ import { PatientsModule } from '../patients/patients.module';
 
 @Module({
   imports: [PatientsModule, ConfigModule],
-  controllers: [OtpController],
+  controllers: [OtpController, WhatsappWebhookController],
   providers: [
     OtpService,
+    WhatsappWebhookService,
     EmailService,
     WhatsappOtpSender,
     EmailOtpSender,
