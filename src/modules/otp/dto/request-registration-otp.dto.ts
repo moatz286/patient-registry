@@ -58,11 +58,12 @@ export class RequestRegistrationOtpDto {
   phone!: string;
 
   @ApiPropertyOptional({
-    description: 'Delivery channel for the code. Defaults to whatsapp.',
-    enum: ['whatsapp', 'email'],
+    description:
+      'Delivery channel for the code. Defaults to whatsapp. "sms" always goes to `phone`.',
+    enum: ['whatsapp', 'email', 'sms'],
   })
   @IsOptional()
-  @IsIn(['whatsapp', 'email'])
+  @IsIn(['whatsapp', 'email', 'sms'])
   channel?: OtpChannel;
 
   @ApiPropertyOptional({ description: 'Required when channel is "email".' })

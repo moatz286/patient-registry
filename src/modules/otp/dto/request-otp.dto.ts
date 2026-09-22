@@ -16,11 +16,11 @@ export class RequestOtpDto {
 
   @ApiPropertyOptional({
     description:
-      'Delivery channel for the code. Defaults to whatsapp. "email" requires `email` to be set here (first time) or already on file from a previous request.',
-    enum: ['whatsapp', 'email'],
+      'Delivery channel for the code. Defaults to whatsapp. "email" requires `email` to be set here (first time) or already on file from a previous request. "sms" always goes to the phone-of-record.',
+    enum: ['whatsapp', 'email', 'sms'],
   })
   @IsOptional()
-  @IsIn(['whatsapp', 'email'])
+  @IsIn(['whatsapp', 'email', 'sms'])
   channel?: OtpChannel;
 
   @ApiPropertyOptional({

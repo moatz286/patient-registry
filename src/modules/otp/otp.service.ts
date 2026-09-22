@@ -105,6 +105,11 @@ export class OtpService {
       // No destination at all (no email supplied, none on file) — nothing
       // to send to; still resolves success:true, same as an unknown
       // national ID above.
+    } else if (channel === 'sms') {
+      // Always the phone-of-record — unlike WhatsApp, there's no separate
+      // "SMS number" concept, an SMS just goes to the SIM.
+      const phone = await this.patientsService.decryptPhone(patient);
+      await this.otpSenders.sms.send(phone, code).catch(() => undefined);
     } else {
       const existingWhatsappNumber =
         await this.patientsService.decryptWhatsappNumber(patient);
@@ -284,6 +289,8 @@ export class OtpService {
           .send(dto.email, code)
           .catch(() => undefined);
       }
+    } else if (channel === 'sms') {
+      await this.otpSenders.sms.send(dto.phone, code).catch(() => undefined);
     } else {
       const destination = dto.whatsappNumber || dto.phone;
       await this.otpSenders.whatsapp

@@ -125,6 +125,8 @@ jobs:
             SMTP_PORT=${{ vars.SMTP_PORT }}
             SMTP_USER=${{ vars.SMTP_USER }}
             EMAIL_FROM=${{ vars.EMAIL_FROM }}
+            AFRICASTALKING_USERNAME=${{ vars.AFRICASTALKING_USERNAME }}
+            AFRICASTALKING_API_URL=${{ vars.AFRICASTALKING_API_URL }}
           secrets: |
             DATABASE_URL=${{ steps.env.outputs.db_secret }}
             REGISTRY_JWT_SECRET=REGISTRY_JWT_SECRET:latest
@@ -133,6 +135,7 @@ jobs:
             WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest
             WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest
             SMTP_PASSWORD=SMTP_PASSWORD:latest
+            AFRICASTALKING_API_KEY=AFRICASTALKING_API_KEY:latest
 
       # Set outside deploy-cloudrun's own env_vars input — that action's
       # comma-joining of the YAML block splits on every comma it finds,
