@@ -16,7 +16,7 @@ export class RequestOtpDto {
 
   @ApiPropertyOptional({
     description:
-      'Delivery channel for the code. Defaults to whatsapp. "email" requires `email` to be set here (first time) or already on file from a previous request. "sms" always goes to the phone-of-record.',
+      'Delivery channel for the code. Defaults to email (WhatsApp is currently unreliable for Sudan numbers — see WhatsappOtpSender; SMS via Africa\'s Talking is not yet live). "email" requires `email` to be set here (first time) or already on file from a previous request — with no destination available, the request still resolves success but nothing is actually sent. "sms" always goes to the phone-of-record.',
     enum: ['whatsapp', 'email', 'sms'],
   })
   @IsOptional()

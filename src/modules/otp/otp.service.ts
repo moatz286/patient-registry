@@ -50,7 +50,7 @@ export class OtpService {
    *  whatever's already stored). */
   async requestOtp(
     rawNationalId: string,
-    channel: OtpChannel = 'whatsapp',
+    channel: OtpChannel = 'email',
     email?: string,
     whatsappNumber?: string,
   ): Promise<{ success: true }> {
@@ -258,7 +258,7 @@ export class OtpService {
       .toString()
       .padStart(OTP_CODE_LENGTH, '0');
     const codeHash = await argon2.hash(code);
-    const channel: OtpChannel = dto.channel ?? 'whatsapp';
+    const channel: OtpChannel = dto.channel ?? 'email';
 
     const pendingDetailsEncrypted = await this.encryption.encrypt(
       JSON.stringify({

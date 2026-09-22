@@ -59,7 +59,7 @@ export class RequestRegistrationOtpDto {
 
   @ApiPropertyOptional({
     description:
-      'Delivery channel for the code. Defaults to whatsapp. "sms" always goes to `phone`.',
+      'Delivery channel for the code. Defaults to email (WhatsApp is currently unreliable for Sudan numbers; SMS via Africa\'s Talking is not yet live) — requires `email` to be set. "sms" always goes to `phone`.',
     enum: ['whatsapp', 'email', 'sms'],
   })
   @IsOptional()
