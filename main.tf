@@ -1,5 +1,8 @@
-# Terraform stub — describes the intended GCP footprint for the patient
-# registry service. Not yet applied; review before running `terraform apply`.
+# Describes the GCP footprint for the patient registry service. Applied —
+# state is the source of truth for all resources below, including the three
+# Cloud Run services (prod/staging API, frontend-dev), imported 2026-09-22
+# after being deployed imperatively by CI for a while first (`terraform state
+# list` to confirm before assuming anything here is stub/unapplied again).
 # Mirrors the Sudarad repo's infra conventions (flat root .tf files, GCS
 # backend, staging/prod distinguished by resource naming, Workload Identity
 # Federation for CI — no static service-account keys).
@@ -251,7 +254,7 @@ resource "google_iam_workload_identity_pool" "github_pool" {
 }
 
 resource "google_iam_workload_identity_pool_provider" "github_provider" {
-  workload_identity_pool_id         = google_iam_workload_identity_pool.github_pool.workload_identity_pool_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github_pool.workload_identity_pool_id
   workload_identity_pool_provider_id = "github-provider"
   display_name                       = "GitHub Provider"
 
@@ -275,14 +278,14 @@ resource "google_iam_workload_identity_pool_provider" "github_provider" {
 
 resource "google_service_account_iam_member" "workload_identity_auth" {
   service_account_id = google_service_account.github_actions_sa.name
-  role                = "roles/iam.workloadIdentityUser"
-  member              = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_pool.name}/attribute.repository/${var.github_repository}"
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_pool.name}/attribute.repository/${var.github_repository}"
 }
 
 resource "google_service_account_iam_member" "github_impersonate_cloud_run" {
   service_account_id = google_service_account.cloud_run_sa.name
-  role                = "roles/iam.serviceAccountUser"
-  member              = "serviceAccount:${google_service_account.github_actions_sa.email}"
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.github_actions_sa.email}"
 }
 
 # ==================== SECRET MANAGER ====================
@@ -312,7 +315,7 @@ resource "google_secret_manager_secret" "db_url_prod" {
 }
 
 resource "google_secret_manager_secret_version" "db_url_prod_version" {
-  secret = google_secret_manager_secret.db_url_prod.id
+  secret      = google_secret_manager_secret.db_url_prod.id
   secret_data = "postgresql://${google_sql_user.app_user_prod.name}:${random_password.db_password_prod.result}@${google_sql_database_instance.patient_registry_postgres.private_ip_address}:5432/${google_sql_database.database_prod.name}?schema=public"
 }
 
@@ -324,7 +327,7 @@ resource "google_secret_manager_secret" "db_url_staging" {
 }
 
 resource "google_secret_manager_secret_version" "db_url_staging_version" {
-  secret = google_secret_manager_secret.db_url_staging.id
+  secret      = google_secret_manager_secret.db_url_staging.id
   secret_data = "postgresql://${google_sql_user.app_user_staging.name}:${random_password.db_password_staging.result}@${google_sql_database_instance.patient_registry_postgres.private_ip_address}:5432/${google_sql_database.database_staging.name}?schema=public"
 }
 
@@ -415,6 +418,70 @@ resource "google_cloud_run_v2_service" "api" {
     scaling {
       min_instance_count = 0
       max_instance_count = 3
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [template]
+  }
+}
+
+# Declared and imported 2026-09-22 — previously deployed imperatively by CI
+# only, same as the api-staging/frontend-dev services below. Matches the
+# live service's real config: same region/service account/VPC access as
+# prod, just a separate deployment target.
+resource "google_cloud_run_v2_service" "api_staging" {
+  name                = "patient-registry-api-staging"
+  location            = var.region
+  deletion_protection = false
+
+  template {
+    containers {
+      image = "us-docker.pkg.dev/cloudrun/container/hello" # Placeholder; CI/CD replaces
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    vpc_access {
+      connector = google_vpc_access_connector.connector.id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    service_account = google_service_account.cloud_run_sa.email
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 3
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [template]
+  }
+}
+
+# Declared and imported 2026-09-22 — a static frontend with no DB/VPC
+# needs, so (matching its live config) it uses the default compute service
+# account rather than cloud_run_sa and has no vpc_access block.
+resource "google_cloud_run_v2_service" "frontend_dev" {
+  name                = "patient-registry-frontend-dev"
+  location            = var.region
+  deletion_protection = false
+
+  template {
+    containers {
+      image = "us-docker.pkg.dev/cloudrun/container/hello" # Placeholder; CI/CD replaces
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 2
     }
   }
 
