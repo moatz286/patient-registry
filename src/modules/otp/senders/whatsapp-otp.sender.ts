@@ -48,7 +48,16 @@ export class WhatsappOtpSender implements OtpSender {
         }),
       });
       if (!res.ok) {
-        this.logger.error(`WhatsApp OTP send failed (${res.status})`);
+        // Meta's error object ({ message, type, code, error_subcode,
+        // fbtrace_id }) never echoes the recipient or message text back, so
+        // this is safe to log unlike the raw response body (see the WhatsApp
+        // API's own error-response schema) — unlike a September 14 incident
+        // where the full body was logged and reverted for exactly that PII
+        // exposure risk.
+        const body = await res.json().catch(() => null);
+        this.logger.error(
+          `WhatsApp OTP send failed (${res.status}): ${JSON.stringify(body?.error ?? body)}`,
+        );
       }
     } catch (err) {
       this.logger.error(
