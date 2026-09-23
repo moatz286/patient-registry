@@ -125,8 +125,20 @@ export class HomeVisitDispatchService {
       requestId,
       request.urgency,
     );
+    // Defense-in-depth: getEligibleTechnicians' `where` clause is the
+    // primary enforcement of the locked-in "EMERGENCY never reaches an
+    // unequipped technician" rule, but ranking picks a single winner from
+    // whatever that query returns with no further check of its own — a
+    // future change to the query (e.g. a careless added OR-branch) would
+    // otherwise silently regress the guarantee. Re-asserting it here means
+    // that regression fails closed (falls through to markUnmatched) instead
+    // of quietly offering the wrong technician.
+    const safeEligible =
+      request.urgency === HomeVisitUrgency.EMERGENCY
+        ? eligible.filter((t) => t.isEmergencyPool && t.hasPortableScanner)
+        : eligible;
     const ranked = this.rankTechnicians(
-      eligible,
+      safeEligible,
       request.lat,
       request.lng,
       request.urgency,
