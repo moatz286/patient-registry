@@ -77,6 +77,15 @@ export class PatientsController {
     return this.patientsService.mintQrToken(actor.patientId);
   }
 
+  @RequireActorType('PATIENT')
+  @Post('me/fcm-token')
+  registerFcmToken(@Body('token') token: string, @CurrentActor() actor: Actor) {
+    if (actor.type !== 'PATIENT') {
+      throw new ForbiddenException('Not permitted');
+    }
+    return this.patientsService.registerFcmToken(actor.patientId, token);
+  }
+
   // Service-to-service only, same shape as lookup/verify-phone above — see
   // require-scope.decorator.ts's note on why RequireScope must be paired
   // with a SERVICE_CREDENTIAL-only RequireActorType to mean anything.

@@ -529,6 +529,17 @@ export class PatientsService {
     return { code, expiresAt };
   }
 
+  /** Registered on each step-up registry session (see the mobile app's
+   *  RegistrySessionProvider — this session is short-lived, so the token is
+   *  simply re-sent each time rather than needing its own refresh path).
+   *  Consumed by NotificationsService for home-visit dispatch push events. */
+  async registerFcmToken(patientId: string, token: string): Promise<void> {
+    await this.prisma.patient.update({
+      where: { id: patientId },
+      data: { fcmToken: token },
+    });
+  }
+
   /** Redeems a scanned QR code for an org: single-use (consumedAt set
    *  atomically via the WHERE clause below, so two concurrent redeems can't
    *  both succeed), short-lived, and records a consent grant on success —
