@@ -68,6 +68,7 @@ export class TechniciansService {
           phoneEncrypted,
           email: dto.email,
           licenseNumber: dto.licenseNumber,
+          hasPortableScanner: dto.hasPortableScanner ?? false,
         },
       });
     } catch {
@@ -235,6 +236,14 @@ export class TechniciansService {
     const technician = await this.prisma.technician.update({
       where: { id: technicianId },
       data: { isAvailable },
+    });
+    return this.toSelfView(technician);
+  }
+
+  async updateEquipment(technicianId: string, hasPortableScanner: boolean) {
+    const technician = await this.prisma.technician.update({
+      where: { id: technicianId },
+      data: { hasPortableScanner },
     });
     return this.toSelfView(technician);
   }

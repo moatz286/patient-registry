@@ -13,6 +13,7 @@ import { RequestTechnicianOtpDto } from './dto/request-technician-otp.dto';
 import { VerifyTechnicianOtpDto } from './dto/verify-technician-otp.dto';
 import { UpdateTechnicianLocationDto } from './dto/update-technician-location.dto';
 import { UpdateTechnicianAvailabilityDto } from './dto/update-technician-availability.dto';
+import { UpdateTechnicianEquipmentDto } from './dto/update-technician-equipment.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
 import { CurrentActor } from '../common/decorators/current-actor.decorator';
@@ -62,6 +63,20 @@ export class TechniciansController {
     return this.technicians.updateAvailability(
       actor.technicianId,
       dto.isAvailable,
+    );
+  }
+
+  @RequireActorType('TECHNICIAN')
+  @Patch('me/equipment')
+  updateEquipment(
+    @Body() dto: UpdateTechnicianEquipmentDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    if (actor.type !== 'TECHNICIAN')
+      throw new ForbiddenException('Not permitted');
+    return this.technicians.updateEquipment(
+      actor.technicianId,
+      dto.hasPortableScanner,
     );
   }
 
