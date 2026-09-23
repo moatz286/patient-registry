@@ -6,6 +6,6 @@ import { ConsentVerificationService } from './consent-verification.service';
 @Module({
   controllers: [ConsentController],
   providers: [ConsentService, ConsentVerificationService],
-  exports: [ConsentVerificationService],
+  exports: [ConsentService, ConsentVerificationService],
 })
 export class ConsentModule {}

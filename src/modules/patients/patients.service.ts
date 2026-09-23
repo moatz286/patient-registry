@@ -5,16 +5,20 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Patient, Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { EnvelopeEncryptionService } from '../common/crypto/envelope-encryption.service';
 import { sha256Hex } from '../common/crypto/hash.util';
 import { normalizeNationalId } from '../common/crypto/national-id.util';
+import { maskNationalId } from '../common/crypto/mask-national-id.util';
 import { isFuzzyNameMatch } from '../common/matching/levenshtein.util';
 import { Actor } from '../common/actor/actor.types';
 import { CreatePatientDto } from './dto/create-patient.dto';
 import { EnvelopeCiphertext } from '../common/crypto/encryption.types';
 import { ConsentVerificationService } from '../consent/consent-verification.service';
+import { ConsentService } from '../consent/consent.service';
+import { QR_CODE_BYTES, QR_TOKEN_TTL_SECONDS } from './qr-token.constants';
 
 @Injectable()
 export class PatientsService {
@@ -23,6 +27,7 @@ export class PatientsService {
     private readonly auditLog: AuditLogService,
     private readonly encryption: EnvelopeEncryptionService,
     private readonly consentVerification: ConsentVerificationService,
+    private readonly consentService: ConsentService,
   ) {}
 
   async register(dto: CreatePatientDto, actor: Actor) {
@@ -87,7 +92,9 @@ export class PatientsService {
             ? actor.credentialId
             : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type !== 'PATIENT' && actor.type !== 'TECHNICIAN'
+          ? actor.organizationId
+          : undefined,
       action: 'PATIENT_REGISTERED',
       outcome: 'ALLOW',
       targetPatientId: patient.id,
@@ -166,7 +173,9 @@ export class PatientsService {
       actorId:
         actor.type === 'SERVICE_CREDENTIAL' ? actor.credentialId : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type !== 'PATIENT' && actor.type !== 'TECHNICIAN'
+          ? actor.organizationId
+          : undefined,
       action: 'PATIENT_LOOKUP',
       outcome: patient ? 'ALLOW' : 'DENY',
       targetPatientId: patient?.id,
@@ -210,7 +219,9 @@ export class PatientsService {
       actorId:
         actor.type === 'SERVICE_CREDENTIAL' ? actor.credentialId : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type !== 'PATIENT' && actor.type !== 'TECHNICIAN'
+          ? actor.organizationId
+          : undefined,
       action: 'PATIENT_PHONE_VERIFY',
       outcome: result === 'MISMATCH' ? 'DENY' : 'ALLOW',
       targetPatientId: live?.id,
@@ -281,7 +292,9 @@ export class PatientsService {
             ? actor.credentialId
             : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type !== 'PATIENT' && actor.type !== 'TECHNICIAN'
+          ? actor.organizationId
+          : undefined,
       action: wantFull ? 'PATIENT_READ_FULL' : 'PATIENT_READ_MASKED',
       outcome: 'ALLOW',
       targetPatientId: live.id,
@@ -475,16 +488,108 @@ export class PatientsService {
   async getSelf(patientId: string) {
     const patient = await this.requirePatient(patientId);
     const live = await this.resolveLive(patient);
-    const [phone, email] = await Promise.all([
+    const [phone, email, nationalId] = await Promise.all([
       this.decryptPhone(live),
       this.decryptEmail(live),
+      this.encryption.decrypt(
+        live.nationalIdEncrypted as unknown as EnvelopeCiphertext,
+      ),
     ]);
     return {
       ...this.toMaskedView(live),
       phone,
       email,
+      maskedNationalId: maskNationalId(nationalId),
       identityVerifiedAt: live.identityVerifiedAt,
       hasAvatar: !!live.avatarStoragePath,
+    };
+  }
+
+  /** Mints a short-lived, single-use code for the patient's own QR display
+   *  — see PatientQrToken. Only the raw code is ever returned; the DB only
+   *  ever holds its hash (redeemQrToken looks up BY that hash). */
+  async mintQrToken(
+    patientId: string,
+  ): Promise<{ code: string; expiresAt: Date }> {
+    const code = randomBytes(QR_CODE_BYTES).toString('base64url');
+    const expiresAt = new Date(Date.now() + QR_TOKEN_TTL_SECONDS * 1000);
+
+    await this.prisma.patientQrToken.create({
+      data: { patientId, codeHash: sha256Hex(code), expiresAt },
+    });
+
+    await this.auditLog.record({
+      actorType: 'PATIENT',
+      actorId: patientId,
+      action: 'PATIENT_QR_TOKEN_MINTED',
+      outcome: 'ALLOW',
+      targetPatientId: patientId,
+    });
+
+    return { code, expiresAt };
+  }
+
+  /** Redeems a scanned QR code for an org: single-use (consumedAt set
+   *  atomically via the WHERE clause below, so two concurrent redeems can't
+   *  both succeed), short-lived, and records a consent grant on success —
+   *  presenting the QR IS the patient's in-the-moment authorization to
+   *  share with this specific facility, the same way GrantedVia.PATIENT_APP
+   *  already models elsewhere. Returns enough identity for the facility to
+   *  register the patient or link a study, nothing more (no phone). */
+  async redeemQrToken(rawCode: string, actor: Actor) {
+    if (actor.type !== 'SERVICE_CREDENTIAL') {
+      throw new ForbiddenException('Not permitted');
+    }
+    const codeHash = sha256Hex(rawCode);
+
+    // The UPDATE's WHERE clause re-checks consumedAt/expiresAt at the
+    // database level, not just in application code — this is what makes
+    // concurrent redemption attempts safe, matching ConsumedAssertionJti's
+    // "the constraint IS the guard" approach for token-exchange replay.
+    const { count } = await this.prisma.patientQrToken.updateMany({
+      where: { codeHash, consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { consumedAt: new Date(), consumedByOrgId: actor.organizationId },
+    });
+
+    if (count === 0) {
+      await this.auditLog.record({
+        actorType: 'SERVICE_CREDENTIAL',
+        actorId: actor.credentialId,
+        organizationId: actor.organizationId,
+        action: 'PATIENT_QR_EXCHANGE',
+        outcome: 'DENY',
+      });
+      throw new NotFoundException('Invalid, expired, or already-used code');
+    }
+
+    const token = await this.prisma.patientQrToken.findUniqueOrThrow({
+      where: { codeHash },
+    });
+    const patient = await this.requirePatient(token.patientId);
+    const live = await this.resolveLive(patient);
+    const nationalId = await this.encryption.decrypt(
+      live.nationalIdEncrypted as unknown as EnvelopeCiphertext,
+    );
+
+    await this.consentService.grantFromQrRedeem(live.id, actor.organizationId);
+
+    await this.auditLog.record({
+      actorType: 'SERVICE_CREDENTIAL',
+      actorId: actor.credentialId,
+      organizationId: actor.organizationId,
+      action: 'PATIENT_QR_EXCHANGE',
+      outcome: 'ALLOW',
+      targetPatientId: live.id,
+    });
+
+    return {
+      id: live.id,
+      idType: live.idType,
+      guardianRelationship: live.guardianRelationship,
+      name: live.name,
+      dob: live.dob,
+      sex: live.sex,
+      nationalId,
     };
   }
 }

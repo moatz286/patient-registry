@@ -13,6 +13,7 @@ import { CreatePatientDto } from './dto/create-patient.dto';
 import { LookupPatientQueryDto } from './dto/lookup-patient-query.dto';
 import { MergePatientDto } from './dto/merge-patient.dto';
 import { VerifyPhoneDto } from './dto/verify-phone.dto';
+import { QrExchangeDto } from './dto/qr-exchange.dto';
 import { RequireActorType } from '../common/decorators/require-actor-type.decorator';
 import { RequireScope } from '../common/decorators/require-scope.decorator';
 import { RegistryAdminOnly } from '../common/decorators/registry-admin-only.decorator';
@@ -60,6 +61,31 @@ export class PatientsController {
       throw new ForbiddenException('Not permitted');
     }
     return this.patientsService.getSelf(actor.patientId);
+  }
+
+  // Patient-initiated only — a facility never mints a code on a patient's
+  // behalf. Throttled generously above the OTP-style limits since a patient
+  // regenerating an expired code while waiting at a reception desk is a
+  // normal, not abusive, pattern.
+  @RequireActorType('PATIENT')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('me/qr-token')
+  mintQrToken(@CurrentActor() actor: Actor) {
+    if (actor.type !== 'PATIENT') {
+      throw new ForbiddenException('Not permitted');
+    }
+    return this.patientsService.mintQrToken(actor.patientId);
+  }
+
+  // Service-to-service only, same shape as lookup/verify-phone above — see
+  // require-scope.decorator.ts's note on why RequireScope must be paired
+  // with a SERVICE_CREDENTIAL-only RequireActorType to mean anything.
+  @RequireActorType('SERVICE_CREDENTIAL')
+  @RequireScope('PATIENT_QR_EXCHANGE')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('qr-exchange')
+  qrExchange(@Body() dto: QrExchangeDto, @CurrentActor() actor: Actor) {
+    return this.patientsService.redeemQrToken(dto.code, actor);
   }
 
   // Facility staff/services only — a PATIENT actor has their own GET

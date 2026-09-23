@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PatientsService } from './patients.service';
 import { Actor } from '../common/actor/actor.types';
 import { sha256Hex } from '../common/crypto/hash.util';
@@ -39,6 +39,7 @@ describe('PatientsService.getById — full-detail consent gate', () => {
       auditLog as any,
       encryption as any,
       consentVerification as any,
+      {} as any,
     );
     return { service, consentVerification, auditLog };
   };
@@ -131,6 +132,7 @@ describe('PatientsService.merge', () => {
       auditLog as any,
       {} as any,
       {} as any,
+      {} as any,
     );
     return { service, tx };
   };
@@ -211,6 +213,7 @@ describe('PatientsService.resolveLive — cycle guard', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
 
     await expect(
@@ -246,6 +249,7 @@ describe('PatientsService.verifyPhone — national-ID-squatting mitigation', () 
     const service = new PatientsService(
       prisma as any,
       auditLog as any,
+      {} as any,
       {} as any,
       {} as any,
     );
@@ -332,5 +336,180 @@ describe('PatientsService.verifyPhone — national-ID-squatting mitigation', () 
       credentialActor,
     );
     expect(Object.keys(result)).toEqual(['result']);
+  });
+});
+
+describe('PatientsService.getSelf — masked national ID', () => {
+  it("reveals only the last 4 digits of the patient's own national ID", async () => {
+    const patientRow = {
+      id: 'patient-1',
+      mergedIntoId: null,
+      nationalIdEncrypted: {},
+      phoneEncrypted: {},
+      emailEncrypted: null,
+      name: 'Test Patient',
+      dob: new Date('1990-01-01'),
+      sex: 'MALE',
+      idType: 'NATIONAL_ID',
+      guardianRelationship: null,
+      phoneVerifiedAt: null,
+      identityVerifiedAt: null,
+      avatarStoragePath: null,
+      createdAt: new Date(),
+    };
+    const prisma = {
+      patient: { findUnique: jest.fn().mockResolvedValue(patientRow) },
+    };
+    const encryption = { decrypt: jest.fn().mockResolvedValue('12345678901') };
+    const service = new PatientsService(
+      prisma as any,
+      {} as any,
+      encryption as any,
+      {} as any,
+      {} as any,
+    );
+
+    const result = await service.getSelf('patient-1');
+
+    expect(result.maskedNationalId).toBe('•••••••8901');
+  });
+});
+
+describe('PatientsService.mintQrToken / redeemQrToken', () => {
+  const serviceCredentialActor: Actor = {
+    type: 'SERVICE_CREDENTIAL',
+    credentialId: 'cred-1',
+    organizationId: 'org-1',
+    scope: ['PATIENT_QR_EXCHANGE'],
+  };
+
+  const patientRow = {
+    id: 'patient-1',
+    mergedIntoId: null,
+    nationalIdEncrypted: {},
+    phoneEncrypted: {},
+    name: 'Test Patient',
+    dob: new Date('1990-01-01'),
+    sex: 'MALE',
+    idType: 'NATIONAL_ID',
+    guardianRelationship: null,
+    createdAt: new Date(),
+  };
+
+  const buildService = (updateManyCount: number) => {
+    const prisma = {
+      patientQrToken: {
+        create: jest.fn().mockResolvedValue(undefined),
+        updateMany: jest
+          .fn<
+            Promise<{ count: number }>,
+            [
+              {
+                where: {
+                  codeHash: string;
+                  consumedAt: null;
+                  expiresAt: { gt: Date };
+                };
+                data: { consumedAt: Date; consumedByOrgId: string };
+              },
+            ]
+          >()
+          .mockResolvedValue({ count: updateManyCount }),
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ patientId: 'patient-1' }),
+      },
+      patient: { findUnique: jest.fn().mockResolvedValue(patientRow) },
+    };
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const encryption = { decrypt: jest.fn().mockResolvedValue('12345678901') };
+    const consentService = {
+      grantFromQrRedeem: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new PatientsService(
+      prisma as any,
+      auditLog as any,
+      encryption as any,
+      {} as any,
+      consentService as any,
+    );
+    return { service, prisma, auditLog, consentService };
+  };
+
+  it('mintQrToken stores only a hash of the code, returns the raw code once', async () => {
+    const { service, prisma } = buildService(1);
+
+    const { code, expiresAt } = await service.mintQrToken('patient-1');
+
+    expect(code).toEqual(expect.any(String));
+    expect(code.length).toBeGreaterThan(16);
+    expect(expiresAt).toBeInstanceOf(Date);
+    expect(prisma.patientQrToken.create).toHaveBeenCalledWith({
+      data: {
+        patientId: 'patient-1',
+        codeHash: sha256Hex(code),
+        expiresAt,
+      },
+    });
+  });
+
+  it('redeemQrToken rejects a non-SERVICE_CREDENTIAL actor', async () => {
+    const { service } = buildService(1);
+    const patientActor: Actor = { type: 'PATIENT', patientId: 'patient-1' };
+
+    await expect(
+      service.redeemQrToken('some-code', patientActor),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('redeems a valid code exactly once: consumes it, grants consent, returns identity without phone', async () => {
+    const { service, prisma, consentService, auditLog } = buildService(1);
+
+    const result = await service.redeemQrToken(
+      'some-code',
+      serviceCredentialActor,
+    );
+
+    const [updateManyArgs] = prisma.patientQrToken.updateMany.mock.calls[0];
+    expect(updateManyArgs.where.codeHash).toBe(sha256Hex('some-code'));
+    expect(updateManyArgs.where.consumedAt).toBeNull();
+    expect(updateManyArgs.where.expiresAt.gt).toBeInstanceOf(Date);
+    expect(updateManyArgs.data.consumedAt).toBeInstanceOf(Date);
+    expect(updateManyArgs.data.consumedByOrgId).toBe('org-1');
+    expect(consentService.grantFromQrRedeem).toHaveBeenCalledWith(
+      'patient-1',
+      'org-1',
+    );
+    expect(result).toEqual({
+      id: 'patient-1',
+      idType: 'NATIONAL_ID',
+      guardianRelationship: null,
+      name: 'Test Patient',
+      dob: patientRow.dob,
+      sex: 'MALE',
+      nationalId: '12345678901',
+    });
+    expect(Object.keys(result)).not.toContain('phone');
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'PATIENT_QR_EXCHANGE',
+        outcome: 'ALLOW',
+      }),
+    );
+  });
+
+  it('rejects an invalid, expired, or already-consumed code without touching consent', async () => {
+    const { service, consentService, auditLog } = buildService(0);
+
+    await expect(
+      service.redeemQrToken('bad-code', serviceCredentialActor),
+    ).rejects.toThrow(NotFoundException);
+    expect(consentService.grantFromQrRedeem).not.toHaveBeenCalled();
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'PATIENT_QR_EXCHANGE',
+        outcome: 'DENY',
+      }),
+    );
   });
 });

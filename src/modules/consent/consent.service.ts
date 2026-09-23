@@ -102,6 +102,42 @@ export class ConsentService {
     return grant;
   }
 
+  /** Records consent implicitly given by a patient presenting their QR code
+   *  to a facility — see PatientsService.redeemQrToken. Bypasses create()'s
+   *  actor-based authorization (there's no HTTP-facing actor here to check
+   *  against; the QR-redemption flow itself IS the authorization, the same
+   *  way selfRegister() bypasses register()'s actor gate) but writes the
+   *  exact same shape of row, always grantedVia PATIENT_APP. */
+  async grantFromQrRedeem(
+    patientId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const grant = await this.prisma.consentGrant.create({
+      data: {
+        patientId,
+        granteeType: 'FACILITY',
+        granteeId: organizationId,
+        scope: 'REGISTRATION',
+        grantedVia: 'PATIENT_APP',
+      },
+    });
+
+    await this.auditLog.record({
+      actorType: 'PATIENT',
+      actorId: patientId,
+      organizationId,
+      action: 'CONSENT_GRANTED',
+      outcome: 'ALLOW',
+      metadata: {
+        grantId: grant.id,
+        scope: 'REGISTRATION',
+        granteeType: 'FACILITY',
+        granteeId: organizationId,
+        grantedVia: 'PATIENT_APP',
+      },
+    });
+  }
+
   async revoke(grantId: string, actor: Actor) {
     const grant = await this.prisma.consentGrant.findUnique({
       where: { id: grantId },

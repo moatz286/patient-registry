@@ -6,6 +6,7 @@ export const SERVICE_CREDENTIAL_SCOPES = [
   'PATIENT_READ_FULL',
   'PATIENT_PHONE_VERIFY',
   'TOKEN_EXCHANGE',
+  'PATIENT_QR_EXCHANGE',
 ] as const;
 
 export type ServiceCredentialScope = (typeof SERVICE_CREDENTIAL_SCOPES)[number];

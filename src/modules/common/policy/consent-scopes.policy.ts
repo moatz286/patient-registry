@@ -5,6 +5,10 @@ export const CONSENT_SCOPE_HIERARCHY: Record<string, string[]> = {
   FULL_RECORD: ['FULL_RECORD', 'IMAGING_READ', 'LAB_READ'],
   IMAGING_READ: ['IMAGING_READ'],
   LAB_READ: ['LAB_READ'],
+  // Basic identity (name/dob/sex/idType/nationalId) disclosed to a single
+  // facility via PatientsService.redeemQrToken — narrower than FULL_RECORD,
+  // which additionally implies imaging/lab access.
+  REGISTRATION: ['REGISTRATION'],
 };
 
 export const VALID_CONSENT_SCOPES = Object.keys(CONSENT_SCOPE_HIERARCHY);
