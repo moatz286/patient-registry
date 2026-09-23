@@ -50,5 +50,9 @@ import { PatientsModule } from '../patients/patients.module';
       ],
     },
   ],
+  // OTP_SENDERS exported so other actor types' auth flows (e.g.
+  // TechniciansModule's phone-login OTP) can reuse the same
+  // real-vs-stub channel selection instead of duplicating it.
+  exports: [OTP_SENDERS],
 })
 export class OtpModule {}

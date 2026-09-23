@@ -31,7 +31,15 @@ export class OrgStatusGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest<RequestWithActor>();
     const actor = request.actor;
-    if (!actor || actor.type === 'PATIENT') return true;
+    // PATIENT/TECHNICIAN aren't org-scoped at all. Unlike an org (where
+    // non-ACTIVE blocks everything, since staff act on the org's behalf), a
+    // non-ACTIVE technician still needs access to their own profile/document
+    // endpoints (to actually complete verification) — so TECHNICIAN status
+    // is enforced contextually where it matters (the dispatch matching
+    // query's hard filter, and an explicit check on offer-response) rather
+    // than as a blanket global gate.
+    if (!actor || actor.type === 'PATIENT' || actor.type === 'TECHNICIAN')
+      return true;
 
     try {
       await this.orgStatus.assertActive(actor.organizationId);

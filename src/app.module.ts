@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { ScheduleModule } from '@nestjs/schedule';
 import configuration from './modules/config/configuration';
 import { PrismaModule } from './modules/prisma/prisma.module';
 import { HealthModule } from './modules/health/health.module';
@@ -18,11 +19,16 @@ import { ConsentModule } from './modules/consent/consent.module';
 import { OtpModule } from './modules/otp/otp.module';
 import { DuplicatesModule } from './modules/duplicates/duplicates.module';
 import { IdentityDocumentsModule } from './modules/identity-documents/identity-documents.module';
+import { TechniciansModule } from './modules/technicians/technicians.module';
+import { TechnicianDocumentsModule } from './modules/technician-documents/technician-documents.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { HomeVisitsModule } from './modules/home-visits/home-visits.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
+    ScheduleModule.forRoot(),
     PrismaModule,
     AuditModule,
     CryptoModule,
@@ -39,6 +45,10 @@ import { IdentityDocumentsModule } from './modules/identity-documents/identity-d
     OtpModule,
     DuplicatesModule,
     IdentityDocumentsModule,
+    TechniciansModule,
+    TechnicianDocumentsModule,
+    NotificationsModule,
+    HomeVisitsModule,
   ],
 })
 export class AppModule {}

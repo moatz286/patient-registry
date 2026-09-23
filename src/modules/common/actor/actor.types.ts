@@ -12,7 +12,8 @@ export type Actor =
       organizationId: string;
       scope: string[];
     }
-  | { type: 'PATIENT'; patientId: string };
+  | { type: 'PATIENT'; patientId: string }
+  | { type: 'TECHNICIAN'; technicianId: string };
 
 export interface RequestWithActor {
   actor?: Actor;

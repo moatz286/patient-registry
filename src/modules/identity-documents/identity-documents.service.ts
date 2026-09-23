@@ -214,7 +214,7 @@ export class IdentityDocumentsService {
       actorType: 'STAFF_USER',
       actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type === 'STAFF_USER' ? actor.organizationId : undefined,
       action: 'IDENTITY_DOCUMENT_APPROVED',
       outcome: 'ALLOW',
       targetPatientId: document.patientId,
@@ -246,7 +246,7 @@ export class IdentityDocumentsService {
       actorType: 'STAFF_USER',
       actorId: actor.type === 'STAFF_USER' ? actor.staffUserId : undefined,
       organizationId:
-        actor.type !== 'PATIENT' ? actor.organizationId : undefined,
+        actor.type === 'STAFF_USER' ? actor.organizationId : undefined,
       action: 'IDENTITY_DOCUMENT_REJECTED',
       outcome: 'DENY',
       targetPatientId: document.patientId,

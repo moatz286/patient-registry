@@ -423,7 +423,12 @@ model Technician {
   phoneHash          String           @unique
   phoneEncrypted     Json
   phoneVerifiedAt    DateTime?
-  email              String?          @unique
+  // Required (unlike Patient.emailEncrypted, which is optional) — email is
+  // currently the only reliable OTP channel for Sudan numbers (WhatsApp is
+  // blocked by Meta/Sudan restrictions, SMS delivery is auth-blocked; see
+  // the recent patient-OTP fix this same repo already shipped for the full
+  // story). A technician with no email could never receive a login code.
+  email              String           @unique
   licenseNumber      String           @unique
   status             TechnicianStatus @default(PENDING_VERIFICATION)
   statusReason       String? // rejection/suspension reason, mirrors Organization.statusReason
@@ -496,7 +501,10 @@ model TechnicianOtpRequest {
   expiresAt    DateTime
   consumedAt   DateTime?
   createdAt    DateTime   @default(now())
-  channel      String     @default("whatsapp")
+  // Always "email" today — see Technician.email's comment. Kept as a column
+  // (not hardcoded away) so a future channel becoming viable doesn't need a
+  // schema change, mirroring OtpRequest/PatientRegistrationOtp's shape.
+  channel      String     @default("email")
 
   @@index([technicianId])
 }
@@ -587,12 +595,30 @@ model HomeVisitRequest {
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
-  offers HomeVisitOffer[]
+  offers      HomeVisitOffer[]
+  resultFiles HomeVisitResultFile[]
 
   @@index([status, urgency])
   @@index([patientId])
   @@index([requestingOrgId])
   @@index([technicianId])
+}
+
+// Per-file record of an uploaded scan result — resultsUploadedAt on
+// HomeVisitRequest itself only marks *that* an upload happened; a portable
+// ultrasound scan can produce more than one export, so each file needs its
+// own storagePath the same way TechnicianDocument does for vetting
+// documents. Same private-bucket + signed-URL-only read pattern as
+// DocumentStorageService's other callers — never a public link.
+model HomeVisitResultFile {
+  id          String           @id @default(uuid())
+  requestId   String
+  request     HomeVisitRequest @relation(fields: [requestId], references: [id])
+  storagePath String
+  mimeType    String
+  uploadedAt  DateTime         @default(now())
+
+  @@index([requestId])
 }
 
 // One row per technician offered a given request — full offer history, so a

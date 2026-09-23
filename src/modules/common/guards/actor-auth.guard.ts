@@ -14,7 +14,7 @@ import { Actor, RequestWithActor } from '../actor/actor.types';
 
 interface RegistryJwtPayload {
   sub: string;
-  actorType: 'STAFF' | 'PATIENT';
+  actorType: 'STAFF' | 'PATIENT' | 'TECHNICIAN';
 }
 
 /** Determines the caller's identity from the Authorization header — Basic
@@ -117,6 +117,10 @@ export class ActorAuthGuard implements CanActivate {
 
     if (payload.actorType === 'PATIENT') {
       return { type: 'PATIENT', patientId: payload.sub };
+    }
+
+    if (payload.actorType === 'TECHNICIAN') {
+      return { type: 'TECHNICIAN', technicianId: payload.sub };
     }
 
     const staffUser = await this.prisma.staffUser.findUnique({
