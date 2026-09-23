@@ -35,6 +35,7 @@ enum ActorType {
   STAFF_USER
   SERVICE_CREDENTIAL
   PATIENT
+  TECHNICIAN
   SYSTEM
 }
 
@@ -106,6 +107,10 @@ model Patient {
   // never returned directly (see IdentityDocumentsController's avatar-url
   // endpoint, mirroring the existing document review-url pattern).
   avatarStoragePath       String?
+  // Registered on login by the patient-facing app (sudacare-app) for home-
+  // visit dispatch push notifications — see FcmService. One device per
+  // patient, same shape as Technician.fcmToken below.
+  fcmToken                String?
   createdAt               DateTime  @default(now())
 
   mergedIntoId String?
@@ -117,6 +122,8 @@ model Patient {
   duplicatesAsA     DuplicateCandidate[] @relation("DuplicateA")
   duplicatesAsB     DuplicateCandidate[] @relation("DuplicateB")
   identityDocuments IdentityDocument[]
+  qrTokens          PatientQrToken[]
+  homeVisitRequests HomeVisitRequest[]
 
   @@index([mergedIntoId])
   @@index([name, dob])
@@ -191,6 +198,7 @@ model Organization {
   staffUsers         StaffUser[]
   serviceCredentials ServiceCredential[]
   tokenExchangeKeys  OrgTokenExchangeKey[]
+  homeVisitRequests  HomeVisitRequest[]
 
   @@index([status])
 }
@@ -295,6 +303,27 @@ model PatientRegistrationOtp {
   @@index([nationalIdHash])
 }
 
+// A short-lived, single-use credential a patient mints from their own app
+// and presents as a QR code to a facility receptionist, so staff can
+// register/link them without typing or photographing their ID. codeHash is
+// a deterministic sha256Hex (not argon2) because redemption must look this
+// row up BY the scanned code alone — see PatientsService.redeemQrToken.
+// consumedAt + consumedByOrgId record who redeemed it, mirroring
+// ConsumedAssertionJti's single-use-replay-guard role for token-exchange.
+model PatientQrToken {
+  id              String    @id @default(uuid())
+  patientId       String
+  patient         Patient   @relation(fields: [patientId], references: [id])
+  codeHash        String    @unique
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  consumedByOrgId String?
+  createdAt       DateTime  @default(now())
+
+  @@index([patientId])
+  @@index([expiresAt])
+}
+
 enum IdentityDocumentType {
   NATIONAL_ID_FRONT
   NATIONAL_ID_BACK
@@ -352,4 +381,282 @@ model AttemptLockout {
   lockedUntil DateTime?
   updatedAt   DateTime  @updatedAt
   createdAt   DateTime  @default(now())
+}
+
+// ==================== HOME-VISIT DIAGNOSTIC DISPATCH ====================
+// A freelance technician (radiology technician or doctor) visits a patient
+// at home for portable ultrasound or catheter placement. Technicians are
+// independent — vetted directly by the registry, not affiliated with an
+// Organization (unlike StaffUser) — so they get their own top-level actor
+// type and vetting flow, structurally parallel to Patient/IdentityDocument
+// rather than reusing either.
+
+enum TechnicianStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  REJECTED
+  SUSPENDED
+}
+
+enum TechnicianDocumentType {
+  LICENSE
+  DIPLOMA
+  EXPERIENCE_CERTIFICATE
+}
+
+// Kept distinct from IdentityDocumentStatus despite an identical value set —
+// matches this schema's existing precedent (DuplicateStatus vs.
+// IdentityDocumentStatus are also separate enums with overlapping shapes)
+// of one status enum per review concept, not shared across models.
+enum TechnicianDocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Technician {
+  id                 String           @id @default(uuid())
+  fullName           String
+  // Not normalized through a national-ID-style util (no such convention
+  // exists for phone anywhere in this schema — Patient.phoneHash is a plain
+  // sha256Hex(dto.phone) too); follows the same as-typed hashing.
+  phoneHash          String           @unique
+  phoneEncrypted     Json
+  phoneVerifiedAt    DateTime?
+  email              String?          @unique
+  licenseNumber      String           @unique
+  status             TechnicianStatus @default(PENDING_VERIFICATION)
+  statusReason       String? // rejection/suspension reason, mirrors Organization.statusReason
+  hasPortableScanner Boolean          @default(false)
+  // Manual "I'm online" toggle, set by the technician in sudacare-technician
+  // — distinct from isEmergencyPool (on-call program membership), which an
+  // admin controls. A technician can be in the emergency pool but currently
+  // offline, or available but not in the emergency pool.
+  isAvailable        Boolean          @default(false)
+  isEmergencyPool    Boolean          @default(false)
+  rating             Float            @default(0)
+  totalReviews       Int              @default(0)
+  // Updated by a location ping while a visit is EN_ROUTE (see
+  // HomeVisitDispatchService) — used both for ranking candidates at dispatch
+  // time and for the patient-facing ETA calculation. Deliberately plaintext,
+  // not envelope-encrypted like phone/address — see HomeVisitRequest's
+  // lat/lng comment for the same tradeoff.
+  lastKnownLat       Float?
+  lastKnownLng       Float?
+  lastLocationAt     DateTime?
+  // Registered on login by sudacare-technician for dispatch push
+  // notifications (new offer, SLA warning) — see FcmService.
+  fcmToken           String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  documents   TechnicianDocument[]
+  offers      HomeVisitOffer[]
+  visits      HomeVisitRequest[]
+  otpRequests TechnicianOtpRequest[]
+
+  @@index([status])
+  @@index([isAvailable, isEmergencyPool])
+}
+
+// Direct parallel to IdentityDocument (same GCS-backed storagePath +
+// signed-review-URL pattern via DocumentStorageService), not a shared table
+// — the owner type differs (Technician, not Patient) and the document types
+// don't overlap, so overloading one table would mean nullable owner FKs on
+// both sides for no real benefit.
+model TechnicianDocument {
+  id                    String                   @id @default(uuid())
+  technicianId          String
+  technician            Technician               @relation(fields: [technicianId], references: [id])
+  documentType          TechnicianDocumentType
+  storagePath           String
+  status                TechnicianDocumentStatus @default(PENDING)
+  reviewedByStaffUserId String?
+  reviewedAt            DateTime?
+  rejectionReason       String?
+  createdAt             DateTime                 @default(now())
+
+  @@index([technicianId])
+  @@index([status])
+}
+
+// Technician phone-login OTP, parallel to OtpRequest (which is a hard FK to
+// Patient and can't be reused here). Technician signup creates the row
+// directly (like Organization.signup — no uniqueness-critical identity field
+// gates creation the way nationalId does for Patient), so unlike
+// PatientRegistrationOtp there's no separate "pending encrypted signup
+// payload" table needed — just this lighter login/verify-phone OTP.
+model TechnicianOtpRequest {
+  id           String     @id @default(uuid())
+  technicianId String
+  technician   Technician @relation(fields: [technicianId], references: [id])
+  codeHash     String
+  attempts     Int        @default(0)
+  maxAttempts  Int        @default(5)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime   @default(now())
+  channel      String     @default("whatsapp")
+
+  @@index([technicianId])
+}
+
+enum HomeVisitServiceType {
+  ULTRASOUND
+  CATHETER_PLACEMENT
+}
+
+enum HomeVisitUrgency {
+  ROUTINE
+  EMERGENCY
+}
+
+enum HomeVisitStatus {
+  REQUESTED
+  MATCHED
+  EN_ROUTE
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  // No technician accepted before every candidate was exhausted (declined or
+  // expired) — a terminal state distinct from CANCELLED (patient/org pulled
+  // the request) since it needs different downstream handling (e.g. surface
+  // "no technician available" rather than a cancellation confirmation).
+  UNMATCHED
+}
+
+enum HomeVisitOfferResponse {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+// Ultrasound: priced by whether the matched technician brings their own
+// scanner vs. the platform arranging one. Catheter placement has no scanner
+// dimension, but reuses the same enum with TECHNICIAN_OWNED_SCANNER as the
+// default/only meaningful value for that service type, rather than adding a
+// third tier just for catheter placement's single price point — see
+// HomeVisitDispatchService's price-resolution logic for exactly how each
+// (serviceType, priceTier) pair maps to a price.
+enum HomeVisitPriceTier {
+  TECHNICIAN_OWNED_SCANNER
+  PLATFORM_ARRANGED
+}
+
+model HomeVisitRequest {
+  id                String               @id @default(uuid())
+  // Exactly one of patientId/requestingOrgId is set — a direct patient
+  // request, or a hospital/lab requesting on a patient's behalf. Enforced at
+  // the service layer (Prisma has no native XOR constraint); both nullable
+  // rather than a discriminated sub-table since every other field is shared.
+  patientId         String?
+  patient           Patient?             @relation(fields: [patientId], references: [id])
+  requestingOrgId   String?
+  requestingOrg     Organization?        @relation(fields: [requestingOrgId], references: [id])
+  serviceType       HomeVisitServiceType
+  ultrasoundArea    String? // only meaningful when serviceType = ULTRASOUND
+  urgency           HomeVisitUrgency
+  status            HomeVisitStatus      @default(REQUESTED)
+  // Deliberately plaintext (not envelope-encrypted like the rest of this
+  // schema's PII) — the matching/ranking query needs to sort candidates by
+  // real distance at the database level, which isn't possible against
+  // encrypted columns, and the matched technician needs real coordinates to
+  // navigate there regardless. The full street address below stays
+  // encrypted and is only decrypted once a technician has accepted. Revisit
+  // if this tradeoff needs to change (e.g. geohash-bucketed reduced
+  // precision).
+  lat               Float
+  lng               Float
+  addressEncrypted  Json
+  technicianId      String?
+  technician        Technician?          @relation(fields: [technicianId], references: [id])
+  priceTier         HomeVisitPriceTier
+  price             Float?
+  paymentId         String?              @unique
+  payment           Payment?             @relation(fields: [paymentId], references: [id])
+  // requestedAt + 6h for ROUTINE; EMERGENCY uses a tighter default — see
+  // HOME_VISIT_SLA constants.
+  slaDeadline       DateTime
+  slaBreached       Boolean              @default(false)
+  resultsUploadedAt DateTime?
+  rating            Int?
+  ratingComment     String?
+  cancelledAt       DateTime?
+  cancelReason      String?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  offers HomeVisitOffer[]
+
+  @@index([status, urgency])
+  @@index([patientId])
+  @@index([requestingOrgId])
+  @@index([technicianId])
+}
+
+// One row per technician offered a given request — full offer history, so a
+// technician who already declined or timed out on this request is never
+// re-offered it (see HomeVisitDispatchService.dispatch's exclusion filter),
+// and the dispatch trail is auditable. Sudarad's equivalent second-opinion
+// flow has no standalone table for this (it re-derives accept/decline from
+// SecondOpinion.status directly, since only one radiologist is ever
+// assigned) — made explicit here because this flow can cycle through
+// several candidates per request.
+model HomeVisitOffer {
+  id           String                 @id @default(uuid())
+  requestId    String
+  request      HomeVisitRequest       @relation(fields: [requestId], references: [id])
+  technicianId String
+  technician   Technician             @relation(fields: [technicianId], references: [id])
+  response     HomeVisitOfferResponse @default(PENDING)
+  offeredAt    DateTime               @default(now())
+  respondedAt  DateTime?
+  // offeredAt + response window — see HOME_VISIT_SLA.RESPONSE_WINDOW_MINUTES.
+  expiresAt    DateTime
+
+  @@unique([requestId, technicianId])
+  @@index([requestId, response])
+}
+
+enum PaymentPurpose {
+  // Single value today — shaped like sudarad's Payment.purpose (one shared
+  // table, a purpose enum, per-purpose nullable FK) for future extension,
+  // not because more purposes exist yet in patient-registry.
+  HOME_VISIT_FEE
+}
+
+// Mirrors sudarad's payments.service.ts state machine exactly: PENDING_OTP
+// on initiate, flipped to PROCESSING *before* the outbound gateway call
+// (crash-safe — a retry after a crash mid-call re-checks status via
+// checkStatus rather than blindly re-confirming), then COMPLETED/FAILED.
+enum PaymentStatus {
+  PENDING_OTP
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// New in patient-registry — this repo has zero payment infra today. Built
+// behind an IPaymentGateway interface (BravoGatewayService is the initial,
+// and so-far only, implementation) so the gateway can be swapped if Bravo's
+// merchant API turns out not to be available for a second, independent
+// merchant integration. NOT shared code with sudarad's Payment model despite
+// the structural resemblance; separate deployable service, separate
+// database.
+model Payment {
+  id                  String         @id @default(uuid())
+  purpose             PaymentPurpose @default(HOME_VISIT_FEE)
+  amount              Float
+  status              PaymentStatus  @default(PENDING_OTP)
+  accountId           String // payer's Bravo wallet number
+  referenceId         String         @unique // our idempotency key, mirrors sudarad's pattern
+  transactionId       String?
+  confirmAttempts     Int            @default(0)
+  lastResponseCode    String?
+  lastResponseMessage String?
+  paidAt              DateTime?
+  createdAt           DateTime       @default(now())
+
+  homeVisitRequest HomeVisitRequest?
 }
