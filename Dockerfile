@@ -16,6 +16,8 @@ RUN npm run build
 FROM node:22-bullseye-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
+# Khartoum time is the platform default (see src/main.ts).
+ENV TZ=Africa/Khartoum
 RUN groupadd -g 1001 patientregistry && useradd -u 1001 -g patientregistry patientregistry
 # Pulls in the latest bundled sigstore (fixes CVE-2026-48815); remaining CVEs
 # in npm CLI's own bundled deps are tracked in .trivyignore — npm isn't

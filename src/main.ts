@@ -4,6 +4,11 @@ import type { Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 
+// Khartoum time is the platform default: logs and any local-time formatting use
+// it unless TZ is set explicitly (the Dockerfile sets it too). Sudan is UTC+2
+// all year with no daylight saving. Stored timestamps stay UTC instants.
+process.env.TZ ??= 'Africa/Khartoum';
+
 async function bootstrap() {
   // rawBody: true — needed to verify Meta's X-Hub-Signature-256 header on
   // the inbound WhatsApp webhook, which is computed over the exact raw
