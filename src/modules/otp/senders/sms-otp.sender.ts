@@ -66,6 +66,10 @@ export class SmsOtpSender implements OtpSender {
         this.logger.error(
           `SMS OTP send failed (${res.status}): ${body?.message ?? 'no message'}`,
         );
+      } else {
+        this.logger.log(
+          `SMS OTP accepted by BrqSMS (HTTP ${res.status}, status=${body?.status ?? 'n/a'})`,
+        );
       }
     } catch (err) {
       this.logger.error(
