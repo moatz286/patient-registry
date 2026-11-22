@@ -345,6 +345,7 @@ describe('PatientsService.getSelf — masked national ID', () => {
       id: 'patient-1',
       mergedIntoId: null,
       nationalIdEncrypted: {},
+      nationalIdHash: 'hash-abc',
       phoneEncrypted: {},
       emailEncrypted: null,
       name: 'Test Patient',
@@ -372,6 +373,9 @@ describe('PatientsService.getSelf — masked national ID', () => {
     const result = await service.getSelf('patient-1');
 
     expect(result.maskedNationalId).toBe('•••••••8901');
+    // Hash only — the full national ID must never be in the response.
+    expect(result.nationalIdHash).toBe('hash-abc');
+    expect(result).not.toHaveProperty('nationalId');
   });
 });
 

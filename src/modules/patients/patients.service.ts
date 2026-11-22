@@ -500,6 +500,11 @@ export class PatientsService {
       phone,
       email,
       maskedNationalId: maskNationalId(nationalId),
+      // The patient's own SHA-256 of their normalized national ID, so a
+      // participating system (Sudarad) that already holds the same hash on its
+      // studies can match by ID — never by phone — without the registry ever
+      // handing out the ID itself. Only ever returned to the patient's own token.
+      nationalIdHash: live.nationalIdHash,
       identityVerifiedAt: live.identityVerifiedAt,
       hasAvatar: !!live.avatarStoragePath,
     };
