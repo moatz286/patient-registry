@@ -282,6 +282,15 @@ resource "google_service_account_iam_member" "workload_identity_auth" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_pool.name}/attribute.repository/${var.github_repository}"
 }
 
+# The API signs GCS read URLs (identity/technician document review, avatars) with
+# the IAM signBlob API under its own identity, which needs Token Creator on itself.
+# Without it every getSignedUrl() fails with "iam.serviceAccounts.signBlob denied".
+resource "google_service_account_iam_member" "cloud_run_sign_own_urls" {
+  service_account_id = google_service_account.cloud_run_sa.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
 resource "google_service_account_iam_member" "github_impersonate_cloud_run" {
   service_account_id = google_service_account.cloud_run_sa.name
   role               = "roles/iam.serviceAccountUser"
