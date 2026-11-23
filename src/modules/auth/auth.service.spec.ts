@@ -142,7 +142,7 @@ describe('AuthService token exchange — provisioning a staff user', () => {
     expect(prisma.staffUser.create).not.toHaveBeenCalled();
   });
 
-  it('adopts a legacy same-org record with the same email instead of failing on the unique email', async () => {
+  it('adopts a legacy (unlinked) same-org record instead of failing on the unique email', async () => {
     const { run, prisma } = build({ byEmail: legacy() });
     const out = await run();
     expect(out.id).toBe('legacy-1');
@@ -154,27 +154,53 @@ describe('AuthService token exchange — provisioning a staff user', () => {
     expect(prisma.staffUser.create).not.toHaveBeenCalled();
   });
 
+  it('re-binds a record linked to an OLDER subject (the org’s user ids changed), guarded on that exact old value', async () => {
+    const { run, prisma } = build({
+      byEmail: legacy({ externalSubject: 'old-user-id-abc123' }),
+    });
+    const out = await run();
+    expect(out.externalSubject).toBe('sudarad-user-1');
+    expect(prisma.staffUser.updateMany).toHaveBeenCalledWith({
+      where: { id: 'legacy-1', externalSubject: 'old-user-id-abc123' },
+      data: { externalSubject: 'sudarad-user-1' },
+    });
+  });
+
   it.each([
-    ['an ADMIN account', legacy({ roles: ['ADMIN'] })],
-    ['a registry-admin account', legacy({ isRegistryAdmin: true })],
     [
-      'an account bound to a different subject',
-      legacy({ externalSubject: 'someone-else' }),
+      'an ADMIN account',
+      legacy({ roles: ['ADMIN'] }),
+      'EMAIL_IN_USE_BY_PRIVILEGED_ACCOUNT',
     ],
-    ['a deactivated account', legacy({ isActive: false })],
-    ['another organization’s account', legacy({ organizationId: 'org-2' })],
+    [
+      'a mixed-role account',
+      legacy({ roles: ['INTAKE_CLERK', 'ADMIN'] }),
+      'EMAIL_IN_USE_BY_PRIVILEGED_ACCOUNT',
+    ],
+    [
+      'a registry-admin account',
+      legacy({ isRegistryAdmin: true }),
+      'EMAIL_IN_USE_BY_PRIVILEGED_ACCOUNT',
+    ],
+    [
+      'a deactivated account',
+      legacy({ isActive: false }),
+      'EMAIL_IN_USE_BY_DEACTIVATED_ACCOUNT',
+    ],
+    [
+      'another organization’s account',
+      legacy({ organizationId: 'org-2' }),
+      'EMAIL_IN_USE_BY_OTHER_ORG',
+    ],
   ])(
-    'refuses to adopt %s (409, audited), never elevating or hijacking',
-    async (_n, existing) => {
+    'refuses to take over %s (409, audited with the specific reason)',
+    async (_n, existing, reason) => {
       const { run, prisma, auditLog } = build({ byEmail: existing });
       await expect(run()).rejects.toThrow('already uses this email');
       expect(prisma.staffUser.updateMany).not.toHaveBeenCalled();
       expect(prisma.staffUser.create).not.toHaveBeenCalled();
       expect(auditLog.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          outcome: 'DENY',
-          metadata: { reason: 'EMAIL_ALREADY_IN_USE' },
-        }),
+        expect.objectContaining({ outcome: 'DENY', metadata: { reason } }),
       );
     },
   );

@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -40,6 +41,8 @@ interface AssertionPayload {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
@@ -205,36 +208,49 @@ export class AuthService {
 
     const email = payload.email ?? `${payload.sub}@exchange.invalid`;
 
-    // A staff record for this email may already exist from before subject
-    // linking was introduced (externalSubject still null). Email is globally
-    // unique, so creating a second record would fail — adopt the old one instead.
-    // Deliberately narrow: only inside the SAME org, only if it isn't already
-    // bound to a different subject, and only if it holds nothing beyond the
-    // auto-provision default role — a token exchange must never be a way to
-    // take over an elevated account (ARCHITECTURE.md §3.4d).
+    // The email may already belong to a staff record whose subject we don't
+    // recognise: either one from before subject linking existed (null), or one
+    // bound to an OLDER subject for the same person (the org's user ids changed,
+    // e.g. after a restore/reseed). Email is globally unique, so creating a
+    // second record would fail with a 500 and lock that person out of every
+    // registry action — re-bind the existing record to the new subject instead.
+    // The assertion is signed by this org's own trusted key, so the org is the
+    // authority over its own users' identities. What a token exchange must NEVER
+    // do is take over someone else's or a privileged account, so this stays
+    // narrow: same org only, active, not a registry admin, and holding nothing
+    // beyond the auto-provision default role (ARCHITECTURE.md §3.4d).
     const byEmail = payload.email
       ? await this.prisma.staffUser.findUnique({ where: { email } })
       : null;
     if (byEmail) {
-      const adoptable =
-        byEmail.organizationId === organizationId &&
-        byEmail.externalSubject === null &&
-        !byEmail.isRegistryAdmin &&
-        byEmail.isActive &&
-        byEmail.roles.every((r) => r === AUTO_PROVISION_DEFAULT_ROLE);
-      if (!adoptable) {
-        await this.denyExchange(organizationId, 'EMAIL_ALREADY_IN_USE');
+      const refusal =
+        byEmail.organizationId !== organizationId
+          ? 'EMAIL_IN_USE_BY_OTHER_ORG'
+          : byEmail.isRegistryAdmin ||
+              !byEmail.roles.every((r) => r === AUTO_PROVISION_DEFAULT_ROLE)
+            ? 'EMAIL_IN_USE_BY_PRIVILEGED_ACCOUNT'
+            : !byEmail.isActive
+              ? 'EMAIL_IN_USE_BY_DEACTIVATED_ACCOUNT'
+              : null;
+      if (refusal) {
+        await this.denyExchange(organizationId, refusal);
         throw new ConflictException(
           'A different staff account already uses this email',
         );
       }
-      // Compare-and-set: only one concurrent exchange can claim the record.
+      // Compare-and-set on the subject we just read: if two exchanges race,
+      // exactly one wins and the loser re-reads on its next attempt.
       const claimed = await this.prisma.staffUser.updateMany({
-        where: { id: byEmail.id, externalSubject: null },
+        where: { id: byEmail.id, externalSubject: byEmail.externalSubject },
         data: { externalSubject: payload.sub },
       });
       if (claimed.count === 0) {
         throw new ConflictException('Staff account was claimed concurrently');
+      }
+      if (byEmail.externalSubject !== null) {
+        this.logger.warn(
+          `Re-bound staff ${byEmail.id} in org ${organizationId} to a new subject (was …${byEmail.externalSubject.slice(-6)})`,
+        );
       }
       return { ...byEmail, externalSubject: payload.sub };
     }
