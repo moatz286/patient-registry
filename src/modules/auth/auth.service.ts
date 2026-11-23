@@ -1,4 +1,8 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { createPublicKey } from 'crypto';
@@ -199,13 +203,49 @@ export class AuthService {
     });
     if (existing) return existing;
 
+    const email = payload.email ?? `${payload.sub}@exchange.invalid`;
+
+    // A staff record for this email may already exist from before subject
+    // linking was introduced (externalSubject still null). Email is globally
+    // unique, so creating a second record would fail — adopt the old one instead.
+    // Deliberately narrow: only inside the SAME org, only if it isn't already
+    // bound to a different subject, and only if it holds nothing beyond the
+    // auto-provision default role — a token exchange must never be a way to
+    // take over an elevated account (ARCHITECTURE.md §3.4d).
+    const byEmail = payload.email
+      ? await this.prisma.staffUser.findUnique({ where: { email } })
+      : null;
+    if (byEmail) {
+      const adoptable =
+        byEmail.organizationId === organizationId &&
+        byEmail.externalSubject === null &&
+        !byEmail.isRegistryAdmin &&
+        byEmail.isActive &&
+        byEmail.roles.every((r) => r === AUTO_PROVISION_DEFAULT_ROLE);
+      if (!adoptable) {
+        await this.denyExchange(organizationId, 'EMAIL_ALREADY_IN_USE');
+        throw new ConflictException(
+          'A different staff account already uses this email',
+        );
+      }
+      // Compare-and-set: only one concurrent exchange can claim the record.
+      const claimed = await this.prisma.staffUser.updateMany({
+        where: { id: byEmail.id, externalSubject: null },
+        data: { externalSubject: payload.sub },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('Staff account was claimed concurrently');
+      }
+      return { ...byEmail, externalSubject: payload.sub };
+    }
+
     // Auto-provisioning NEVER grants an elevated role, regardless of
     // `roleHint` — see ARCHITECTURE.md §3.4d. roleHint is not even consulted.
     return this.prisma.staffUser.create({
       data: {
         organizationId,
         externalSubject: payload.sub,
-        email: payload.email ?? `${payload.sub}@exchange.invalid`,
+        email,
         roles: [AUTO_PROVISION_DEFAULT_ROLE],
       },
     });
