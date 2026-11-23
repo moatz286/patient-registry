@@ -124,6 +124,7 @@ model Patient {
   identityDocuments IdentityDocument[]
   qrTokens          PatientQrToken[]
   homeVisitRequests HomeVisitRequest[]
+  sessions          PatientSession[]
 
   @@index([mergedIntoId])
   @@index([name, dob])
@@ -266,6 +267,28 @@ model ConsumedAssertionJti {
 // Keyed by patientId, not phone — login is "by national ID" per spec; the
 // code is only ever sent to that patient's phone-on-file, never a
 // caller-supplied phone.
+// A long-lived, rotating refresh token for the patient app, so a restart (or
+// the OS killing the app) doesn't force a new OTP. Only the SHA-256 of the
+// token is stored. Every use mints a new token in the same `familyId` and marks
+// the old one `usedAt`; presenting an already-used token again means it was
+// copied, so the whole family is revoked (see PatientSessionsService).
+model PatientSession {
+  id              String    @id @default(uuid())
+  patientId       String
+  patient         Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  familyId        String
+  tokenHash       String    @unique @db.VarChar(64)
+  expiresAt       DateTime
+  // Hard cap on how long a family can keep rotating, whatever the activity.
+  familyExpiresAt DateTime
+  usedAt          DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([patientId, familyId])
+  @@index([familyId])
+}
+
 model OtpRequest {
   id          String     @id @default(uuid())
   patientId   String

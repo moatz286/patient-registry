@@ -11,9 +11,10 @@ import { EmailOtpSender } from './senders/email-otp.sender';
 import { SmsOtpSender } from './senders/sms-otp.sender';
 import { EmailService } from '../common/email/email.service';
 import { PatientsModule } from '../patients/patients.module';
+import { PatientSessionsModule } from '../patient-sessions/patient-sessions.module';
 
 @Module({
-  imports: [PatientsModule, ConfigModule],
+  imports: [PatientsModule, PatientSessionsModule, ConfigModule],
   controllers: [OtpController, WhatsappWebhookController],
   providers: [
     OtpService,

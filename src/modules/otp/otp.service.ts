@@ -14,6 +14,7 @@ import { EnvelopeEncryptionService } from '../common/crypto/envelope-encryption.
 import { EnvelopeCiphertext } from '../common/crypto/encryption.types';
 import { sha256Hex } from '../common/crypto/hash.util';
 import { normalizeNationalId } from '../common/crypto/national-id.util';
+import { PatientSessionsService } from '../patient-sessions/patient-sessions.service';
 import { PatientsService } from '../patients/patients.service';
 import { CreatePatientDto } from '../patients/dto/create-patient.dto';
 import { RequestRegistrationOtpDto } from './dto/request-registration-otp.dto';
@@ -40,6 +41,7 @@ export class OtpService {
     private readonly auditLog: AuditLogService,
     private readonly lockout: LockoutService,
     private readonly encryption: EnvelopeEncryptionService,
+    private readonly patientSessions: PatientSessionsService,
     @Inject(OTP_SENDERS) private readonly otpSenders: OtpSenders,
   ) {}
 
@@ -215,6 +217,7 @@ export class OtpService {
       accessToken,
       expiresIn: PATIENT_SESSION_TTL,
       patientId: patient.id,
+      refreshToken: await this.patientSessions.startSession(patient.id),
     };
   }
 
@@ -366,6 +369,7 @@ export class OtpService {
       accessToken,
       expiresIn: PATIENT_SESSION_TTL,
       patientId: patient.id,
+      refreshToken: await this.patientSessions.startSession(patient.id),
     };
   }
 }
