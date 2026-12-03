@@ -276,7 +276,11 @@ export class HomeVisitDispatchService {
         where: { id: request.patientId },
       });
       if (patient)
-        await this.notifications.sendHomeVisitMatched(patient, technician);
+        await this.notifications.sendHomeVisitMatched(
+          patient,
+          technician,
+          request.id,
+        );
     }
 
     await this.auditLog.record({

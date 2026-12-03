@@ -178,11 +178,18 @@ export class HomeVisitRequestsService {
       data: { status },
     });
 
-    if (status === 'EN_ROUTE' && request.patientId) {
+    if (request.patientId) {
       const patient = await this.prisma.patient.findUnique({
         where: { id: request.patientId },
       });
-      if (patient) await this.notifications.sendHomeVisitEnRoute(patient);
+      if (patient) {
+        if (status === 'EN_ROUTE')
+          await this.notifications.sendHomeVisitEnRoute(patient, id);
+        else if (status === 'IN_PROGRESS')
+          await this.notifications.sendHomeVisitInProgress(patient, id);
+        else if (status === 'COMPLETED')
+          await this.notifications.sendHomeVisitCompleted(patient, id);
+      }
     }
 
     await this.auditLog.record({
@@ -240,7 +247,8 @@ export class HomeVisitRequestsService {
       const patient = await this.prisma.patient.findUnique({
         where: { id: request.patientId },
       });
-      if (patient) await this.notifications.sendHomeVisitResultsReady(patient);
+      if (patient)
+        await this.notifications.sendHomeVisitResultsReady(patient, id);
     }
 
     await this.auditLog.record({
@@ -331,6 +339,26 @@ export class HomeVisitRequestsService {
       where: { requestId: id, response: 'PENDING' },
       data: { response: 'EXPIRED', respondedAt: new Date() },
     });
+
+    // Tell whoever didn't cancel: the technician when the patient (or staff)
+    // cancels, the patient when the technician (or staff) does.
+    if (actor.type !== 'PATIENT' && request.patientId) {
+      const patient = await this.prisma.patient.findUnique({
+        where: { id: request.patientId },
+      });
+      if (patient)
+        await this.notifications.sendHomeVisitCancelledToPatient(patient, id);
+    }
+    if (actor.type !== 'TECHNICIAN' && request.technicianId) {
+      const technician = await this.prisma.technician.findUnique({
+        where: { id: request.technicianId },
+      });
+      if (technician)
+        await this.notifications.sendHomeVisitCancelledToTechnician(
+          technician,
+          id,
+        );
+    }
 
     await this.auditLog.record({
       actorType:

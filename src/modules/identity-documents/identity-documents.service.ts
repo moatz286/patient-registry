@@ -1,3 +1,4 @@
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   ForbiddenException,
   Injectable,
@@ -20,6 +21,7 @@ export class IdentityDocumentsService {
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
     private readonly storage: DocumentStorageService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async upload(
@@ -221,6 +223,8 @@ export class IdentityDocumentsService {
       metadata: { documentId },
     });
 
+    await this.notifyReviewed(document.patientId, true);
+
     return this.toSummary(updated);
   }
 
@@ -253,7 +257,30 @@ export class IdentityDocumentsService {
       metadata: { documentId, reason },
     });
 
+    await this.notifyReviewed(document.patientId, false, reason);
+
     return this.toSummary(updated);
+  }
+
+  /** Push is best-effort: a failed send must never fail the review itself. */
+  private async notifyReviewed(
+    patientId: string,
+    approved: boolean,
+    reason?: string,
+  ): Promise<void> {
+    try {
+      const patient = await this.prisma.patient.findUnique({
+        where: { id: patientId },
+      });
+      if (patient)
+        await this.notifications.sendIdentityDocumentReviewed(
+          patient,
+          approved,
+          reason,
+        );
+    } catch {
+      // swallowed on purpose — see above
+    }
   }
 
   private requireRegistryAdmin(actor: Actor) {
