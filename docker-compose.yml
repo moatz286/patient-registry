@@ -35,7 +35,7 @@ services:
       - ./prisma/migrations:/app/prisma/migrations:ro
     networks:
       - patient-registry-network
-    command: sh -c "npx prisma migrate deploy && node dist/src/main"
+    command: sh -c "node node_modules/prisma/build/index.js migrate deploy && node dist/src/main"
 
 volumes:
   postgres_data:
