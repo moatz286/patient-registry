@@ -92,6 +92,10 @@ jobs:
             --image ${{ steps.build.outputs.full_tag }} \
             --region ${{ env.GAR_LOCATION }} \
             --update-secrets DATABASE_URL=${{ steps.env.outputs.db_secret }} \
+            --clear-vpc-connector \
+            --network patient-registry-vpc \
+            --subnet patient-registry-subnet \
+            --vpc-egress private-ranges-only \
             --command node \
             --args=node_modules/prisma/build/index.js,migrate,deploy
           gcloud run jobs execute ${{ env.JOB_NAME }} \
@@ -106,7 +110,9 @@ jobs:
           region: ${{ env.GAR_LOCATION }}
           flags: |
             --service-account=cloud-run-sa@${{ env.PROJECT_ID }}.iam.gserviceaccount.com
-            --vpc-connector=projects/${{ env.PROJECT_ID }}/locations/${{ env.GAR_LOCATION }}/connectors/patient-reg-connector
+            --clear-vpc-connector
+            --network=patient-registry-vpc
+            --subnet=patient-registry-subnet
             --vpc-egress=private-ranges-only
             --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.GAR_LOCATION }}:patient-registry-postgres
             --memory=512Mi
