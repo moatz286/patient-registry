@@ -86,6 +86,7 @@ describe('IdentityDocumentsService', () => {
       prisma as any,
       auditLog as any,
       storage as any,
+      { sendIdentityDocumentReviewed: jest.fn() } as any,
     );
     return { service, prisma, auditLog, storage };
   };

@@ -92,8 +92,8 @@ jobs:
             --image ${{ steps.build.outputs.full_tag }} \
             --region ${{ env.GAR_LOCATION }} \
             --update-secrets DATABASE_URL=${{ steps.env.outputs.db_secret }} \
-            --command npx \
-            --args=prisma,migrate,deploy
+            --command node \
+            --args=node_modules/prisma/build/index.js,migrate,deploy
           gcloud run jobs execute ${{ env.JOB_NAME }} \
             --region ${{ env.GAR_LOCATION }} \
             --wait

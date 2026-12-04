@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit-log.service';
 import { DocumentStorageService } from '../common/storage/document-storage.service';
 import { Actor } from '../common/actor/actor.types';
+import { NotificationsService } from '../notifications/notifications.service';
 
 // A technician needs exactly one APPROVED document of each of these types
 // before status can flip to ACTIVE — see approve() below. Sourced from the
@@ -26,6 +27,7 @@ export class TechnicianDocumentsService {
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
     private readonly storage: DocumentStorageService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /** A technician uploading their own credential document — the only
@@ -109,7 +111,13 @@ export class TechnicianDocumentsService {
       }),
     ]);
 
-    await this.maybeActivate(document.technicianId);
+    const activated = await this.maybeActivate(document.technicianId);
+    await this.notifyDocumentReviewed(
+      document.technicianId,
+      true,
+      undefined,
+      activated,
+    );
 
     await this.auditLog.record({
       actorType: 'STAFF_USER',
@@ -154,10 +162,38 @@ export class TechnicianDocumentsService {
       metadata: { documentId, technicianId: document.technicianId, reason },
     });
 
+    await this.notifyDocumentReviewed(document.technicianId, false, reason);
+
     return this.toSummary(updated);
   }
 
-  private async maybeActivate(technicianId: string): Promise<void> {
+  /** Push is best-effort: a failed send must never fail the review itself. */
+  private async notifyDocumentReviewed(
+    technicianId: string,
+    approved: boolean,
+    reason?: string,
+    activated = false,
+  ): Promise<void> {
+    try {
+      const technician = await this.prisma.technician.findUnique({
+        where: { id: technicianId },
+      });
+      if (!technician) return;
+      // Activation supersedes the per-document "approved" ping.
+      if (activated)
+        await this.notifications.sendTechnicianActivated(technician);
+      else
+        await this.notifications.sendTechnicianDocumentReviewed(
+          technician,
+          approved,
+          reason,
+        );
+    } catch {
+      // swallowed on purpose — see above
+    }
+  }
+
+  private async maybeActivate(technicianId: string): Promise<boolean> {
     const approvedTypes = await this.prisma.technicianDocument.findMany({
       where: { technicianId, status: TechnicianDocumentStatus.APPROVED },
       select: { documentType: true },
@@ -166,15 +202,16 @@ export class TechnicianDocumentsService {
     const hasAllRequired = REQUIRED_DOCUMENT_TYPES.every((t) =>
       approvedTypes.some((d) => d.documentType === t),
     );
-    if (!hasAllRequired) return;
+    if (!hasAllRequired) return false;
 
-    await this.prisma.technician.updateMany({
+    const result = await this.prisma.technician.updateMany({
       where: {
         id: technicianId,
         status: TechnicianStatus.PENDING_VERIFICATION,
       },
       data: { status: TechnicianStatus.ACTIVE },
     });
+    return result.count > 0;
   }
 
   private requireRegistryAdmin(actor: Actor) {

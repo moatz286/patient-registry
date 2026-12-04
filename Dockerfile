@@ -19,10 +19,11 @@ ENV NODE_ENV=production
 # Khartoum time is the platform default (see src/main.ts).
 ENV TZ=Africa/Khartoum
 RUN groupadd -g 1001 patientregistry && useradd -u 1001 -g patientregistry patientregistry
-# Pulls in the latest bundled sigstore (fixes CVE-2026-48815); remaining CVEs
-# in npm CLI's own bundled deps are tracked in .trivyignore — npm isn't
-# invoked at runtime, only the compiled app is.
-RUN npm install -g npm@latest && npm cache clean --force
+# npm/npx/corepack aren't needed at runtime (the app and the migration job run
+# `node` directly), and npm's bundled deps keep tripping the image scan, so
+# drop them from the runtime image entirely.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package*.json ./

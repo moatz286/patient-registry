@@ -66,36 +66,46 @@ export class NotificationsService {
     });
   }
 
-  async sendHomeVisitMatched(patient: Patient, technician: Technician) {
+  async sendHomeVisitMatched(
+    patient: Patient,
+    technician: Technician,
+    requestId?: string,
+  ) {
     await this.notify({
       fcmToken: patient.fcmToken,
       title: 'Technician assigned',
       body: `${technician.fullName} has been matched to your home-visit request.`,
-      data: { type: 'HOME_VISIT_MATCHED' },
+      data: { type: 'HOME_VISIT_MATCHED', ...(requestId ? { requestId } : {}) },
       auditAction: 'HOME_VISIT_MATCHED_NOTIFIED',
       auditActorType: 'PATIENT',
       auditActorId: patient.id,
     });
   }
 
-  async sendHomeVisitEnRoute(patient: Patient) {
+  async sendHomeVisitEnRoute(patient: Patient, requestId?: string) {
     await this.notify({
       fcmToken: patient.fcmToken,
       title: 'Technician is on the way',
       body: 'Your technician has started heading to your location.',
-      data: { type: 'HOME_VISIT_EN_ROUTE' },
+      data: {
+        type: 'HOME_VISIT_EN_ROUTE',
+        ...(requestId ? { requestId } : {}),
+      },
       auditAction: 'HOME_VISIT_EN_ROUTE_NOTIFIED',
       auditActorType: 'PATIENT',
       auditActorId: patient.id,
     });
   }
 
-  async sendHomeVisitResultsReady(patient: Patient) {
+  async sendHomeVisitResultsReady(patient: Patient, requestId?: string) {
     await this.notify({
       fcmToken: patient.fcmToken,
       title: 'Results ready',
       body: 'Your home-visit results have been uploaded.',
-      data: { type: 'HOME_VISIT_RESULTS_READY' },
+      data: {
+        type: 'HOME_VISIT_RESULTS_READY',
+        ...(requestId ? { requestId } : {}),
+      },
       auditAction: 'HOME_VISIT_RESULTS_READY_NOTIFIED',
       auditActorType: 'PATIENT',
       auditActorId: patient.id,
@@ -109,6 +119,105 @@ export class NotificationsService {
       body: 'We could not find an available technician for your request. Please try again or contact support.',
       data: { type: 'HOME_VISIT_UNMATCHED' },
       auditAction: 'HOME_VISIT_UNMATCHED_NOTIFIED',
+      auditActorType: 'PATIENT',
+      auditActorId: patient.id,
+    });
+  }
+
+  async sendHomeVisitInProgress(patient: Patient, requestId: string) {
+    await this.notify({
+      fcmToken: patient.fcmToken,
+      title: 'Technician has arrived',
+      body: 'Your home visit has started.',
+      data: { type: 'HOME_VISIT_IN_PROGRESS', requestId },
+      auditAction: 'HOME_VISIT_IN_PROGRESS_NOTIFIED',
+      auditActorType: 'PATIENT',
+      auditActorId: patient.id,
+    });
+  }
+
+  async sendHomeVisitCompleted(patient: Patient, requestId: string) {
+    await this.notify({
+      fcmToken: patient.fcmToken,
+      title: 'Visit completed',
+      body: 'Your home visit is complete. How was your technician? Tap to leave a rating.',
+      data: { type: 'HOME_VISIT_COMPLETED', requestId },
+      auditAction: 'HOME_VISIT_COMPLETED_NOTIFIED',
+      auditActorType: 'PATIENT',
+      auditActorId: patient.id,
+    });
+  }
+
+  async sendHomeVisitCancelledToPatient(patient: Patient, requestId: string) {
+    await this.notify({
+      fcmToken: patient.fcmToken,
+      title: 'Home visit cancelled',
+      body: 'Your home-visit request was cancelled.',
+      data: { type: 'HOME_VISIT_CANCELLED', requestId },
+      auditAction: 'HOME_VISIT_CANCELLED_PATIENT_NOTIFIED',
+      auditActorType: 'PATIENT',
+      auditActorId: patient.id,
+    });
+  }
+
+  async sendHomeVisitCancelledToTechnician(
+    technician: Technician,
+    requestId: string,
+  ) {
+    await this.notify({
+      fcmToken: technician.fcmToken,
+      title: 'Home visit cancelled',
+      body: 'A visit assigned to you was cancelled.',
+      data: { type: 'HOME_VISIT_CANCELLED', requestId },
+      auditAction: 'HOME_VISIT_CANCELLED_TECHNICIAN_NOTIFIED',
+      auditActorType: 'TECHNICIAN',
+      auditActorId: technician.id,
+    });
+  }
+
+  async sendTechnicianDocumentReviewed(
+    technician: Technician,
+    approved: boolean,
+    reason?: string,
+  ) {
+    await this.notify({
+      fcmToken: technician.fcmToken,
+      title: approved ? 'Document approved' : 'Document rejected',
+      body: approved
+        ? 'One of your documents was approved.'
+        : `One of your documents was rejected${reason ? `: ${reason}` : '.'} Please upload a new one.`,
+      data: { type: 'TECHNICIAN_DOCUMENT_REVIEWED' },
+      auditAction: 'TECHNICIAN_DOCUMENT_REVIEWED_NOTIFIED',
+      auditActorType: 'TECHNICIAN',
+      auditActorId: technician.id,
+    });
+  }
+
+  async sendTechnicianActivated(technician: Technician) {
+    await this.notify({
+      fcmToken: technician.fcmToken,
+      title: 'Account approved',
+      body: 'All your documents are approved. You can now go available and receive job offers.',
+      data: { type: 'TECHNICIAN_ACTIVATED' },
+      auditAction: 'TECHNICIAN_ACTIVATED_NOTIFIED',
+      auditActorType: 'TECHNICIAN',
+      auditActorId: technician.id,
+    });
+  }
+
+  async sendIdentityDocumentReviewed(
+    patient: Patient,
+    approved: boolean,
+    reason?: string,
+  ) {
+    await this.notify({
+      fcmToken: patient.fcmToken,
+      title: approved ? 'Identity verified' : 'Identity document rejected',
+      body: approved
+        ? 'Your identity document was approved.'
+        : `Your identity document was rejected${reason ? `: ${reason}` : '.'} Please upload a new one.`,
+      data: { type: 'IDENTITY_DOCUMENT_REVIEWED' },
+      auditAction: 'IDENTITY_DOCUMENT_REVIEWED_NOTIFIED',
       auditActorType: 'PATIENT',
       auditActorId: patient.id,
     });
