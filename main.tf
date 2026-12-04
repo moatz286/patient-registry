@@ -59,17 +59,6 @@ resource "google_service_networking_connection" "default" {
   reserved_peering_ranges = [google_compute_global_address.private_ip_alloc.name]
 }
 
-resource "google_vpc_access_connector" "connector" {
-  name          = "patient-reg-connector"
-  region        = var.region
-  network       = google_compute_network.vpc.name
-  ip_cidr_range = "10.8.0.0/28"
-  min_instances = 2
-  max_instances = 3
-
-  depends_on = [google_service_networking_connection.default]
-}
-
 # ==================== CLOUD SQL POSTGRES ====================
 
 resource "google_sql_database_instance" "patient_registry_postgres" {
@@ -388,12 +377,16 @@ resource "google_cloud_run_v2_job" "database_migrate" {
       containers {
         # Placeholder image for initial creation; CI/CD replaces this on first deploy
         image   = "us-docker.pkg.dev/cloudrun/container/hello"
-        command = ["npx"]
-        args    = ["prisma", "migrate", "deploy"]
+        command = ["node"]
+        args    = ["node_modules/prisma/build/index.js", "migrate", "deploy"]
       }
+      # Direct VPC egress (no Serverless VPC Access connector VMs to pay for).
       vpc_access {
-        connector = google_vpc_access_connector.connector.id
-        egress    = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.vpc.name
+          subnetwork = google_compute_subnetwork.subnet.name
+        }
+        egress = "PRIVATE_RANGES_ONLY"
       }
       service_account = google_service_account.cloud_run_sa.email
     }
@@ -419,9 +412,13 @@ resource "google_cloud_run_v2_service" "api" {
         }
       }
     }
+    # Direct VPC egress (no Serverless VPC Access connector VMs to pay for).
     vpc_access {
-      connector = google_vpc_access_connector.connector.id
-      egress    = "PRIVATE_RANGES_ONLY"
+      network_interfaces {
+        network    = google_compute_network.vpc.name
+        subnetwork = google_compute_subnetwork.subnet.name
+      }
+      egress = "PRIVATE_RANGES_ONLY"
     }
     service_account = google_service_account.cloud_run_sa.email
     scaling {
@@ -454,9 +451,13 @@ resource "google_cloud_run_v2_service" "api_staging" {
         }
       }
     }
+    # Direct VPC egress (no Serverless VPC Access connector VMs to pay for).
     vpc_access {
-      connector = google_vpc_access_connector.connector.id
-      egress    = "PRIVATE_RANGES_ONLY"
+      network_interfaces {
+        network    = google_compute_network.vpc.name
+        subnetwork = google_compute_subnetwork.subnet.name
+      }
+      egress = "PRIVATE_RANGES_ONLY"
     }
     service_account = google_service_account.cloud_run_sa.email
     scaling {
