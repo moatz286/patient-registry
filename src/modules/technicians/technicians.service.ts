@@ -21,6 +21,10 @@ import {
 } from '../otp/senders/otp-sender.interface';
 import { CreateTechnicianDto } from './dto/create-technician.dto';
 import {
+  isTechnicianDemoLogin,
+  isTechnicianDemoPhone,
+} from './technician-demo-login';
+import {
   TECHNICIAN_OTP_CODE_LENGTH,
   TECHNICIAN_OTP_EXPIRY_MINUTES,
   TECHNICIAN_OTP_LOCKOUT,
@@ -103,6 +107,10 @@ export class TechniciansService {
       return { success: true };
     }
 
+    // App-store reviewer account: signs in with a fixed code (see
+    // technician-demo-login.ts), so don't email a real code nobody can read.
+    if (isTechnicianDemoPhone(rawPhone)) return { success: true };
+
     const recent = await this.prisma.technicianOtpRequest.findFirst({
       where: { technicianId: technician.id },
       orderBy: { createdAt: 'desc' },
@@ -163,43 +171,49 @@ export class TechniciansService {
       throw new BadRequestException('Invalid or expired code');
     }
 
-    const otpRequest = await this.prisma.technicianOtpRequest.findFirst({
-      where: { technicianId: technician.id, consumedAt: null },
-      orderBy: { createdAt: 'desc' },
-    });
+    // Fixed-code reviewer login skips only the code check below.
+    const demoLogin = isTechnicianDemoLogin(rawPhone, code);
 
-    const fail = async () => {
-      await this.lockout.recordFailure(lockoutKey, TECHNICIAN_OTP_LOCKOUT);
-      await this.auditLog.record({
-        actorType: 'TECHNICIAN',
-        actorId: technician.id,
-        action: 'TECHNICIAN_OTP_VERIFY',
-        outcome: 'DENY',
+    if (!demoLogin) {
+      const otpRequest = await this.prisma.technicianOtpRequest.findFirst({
+        where: { technicianId: technician.id, consumedAt: null },
+        orderBy: { createdAt: 'desc' },
       });
-      throw new BadRequestException('Invalid or expired code');
-    };
 
-    if (
-      !otpRequest ||
-      otpRequest.expiresAt < new Date() ||
-      otpRequest.attempts >= otpRequest.maxAttempts
-    ) {
-      return fail();
-    }
+      const fail = async () => {
+        await this.lockout.recordFailure(lockoutKey, TECHNICIAN_OTP_LOCKOUT);
+        await this.auditLog.record({
+          actorType: 'TECHNICIAN',
+          actorId: technician.id,
+          action: 'TECHNICIAN_OTP_VERIFY',
+          outcome: 'DENY',
+        });
+        throw new BadRequestException('Invalid or expired code');
+      };
 
-    const codeValid = await argon2.verify(otpRequest.codeHash, code);
-    if (!codeValid) {
+      if (
+        !otpRequest ||
+        otpRequest.expiresAt < new Date() ||
+        otpRequest.attempts >= otpRequest.maxAttempts
+      ) {
+        return fail();
+      }
+
+      const codeValid = await argon2.verify(otpRequest.codeHash, code);
+      if (!codeValid) {
+        await this.prisma.technicianOtpRequest.update({
+          where: { id: otpRequest.id },
+          data: { attempts: { increment: 1 } },
+        });
+        return fail();
+      }
+
       await this.prisma.technicianOtpRequest.update({
         where: { id: otpRequest.id },
-        data: { attempts: { increment: 1 } },
+        data: { consumedAt: new Date() },
       });
-      return fail();
     }
 
-    await this.prisma.technicianOtpRequest.update({
-      where: { id: otpRequest.id },
-      data: { consumedAt: new Date() },
-    });
     if (!technician.phoneVerifiedAt) {
       await this.prisma.technician.update({
         where: { id: technician.id },
